@@ -22,9 +22,7 @@ service cloud.firestore {
 
     match /users/{userId} {
 
-      // Public names/photos are read from the dedicated RTDB profile children.
-      // Firestore user records may contain account email and are owner-only.
-      allow read: if isOwner(userId);
+      allow read: if signedIn();
 
       allow create: if signedIn()
       && request.auth.uid == userId
@@ -102,6 +100,11 @@ service cloud.firestore {
 
       allow read: if signedIn();
 
+      // CREATE
+      // price is a string.
+      // createdAt and updatedAt are server timestamps.
+      // imageUrl is optional.
+
       allow create: if signedIn()
       && request.resource.data.keys().hasOnly([
         "name",
@@ -111,7 +114,6 @@ service cloud.firestore {
         "priceType",
         "rating",
         "ratingCount",
-        "ratingVerified",
         "userId",
         "tags",
         "createdAt",
@@ -137,17 +139,12 @@ service cloud.firestore {
       && request.resource.data.name is string
       && request.resource.data.profession is string
       && request.resource.data.description is string
-      && (
-        request.resource.data.price is number
-        || request.resource.data.price is string
-      )
+      && request.resource.data.price is string
       && request.resource.data.priceType is string
       && request.resource.data.rating is number
       && request.resource.data.rating == 0
       && request.resource.data.ratingCount is int
       && request.resource.data.ratingCount == 0
-      && (!request.resource.data.keys().hasAny(["ratingVerified"])
-        || request.resource.data.ratingVerified == true)
       && request.resource.data.tags is list
       && request.resource.data.createdAt is timestamp
       && request.resource.data.createdAt == request.time
@@ -155,6 +152,7 @@ service cloud.firestore {
       && request.resource.data.updatedAt == request.time
       && (
         !request.resource.data.keys().hasAny(["imageUrl"])
+        || request.resource.data.imageUrl == null
         || request.resource.data.imageUrl is string
       )
       && (
@@ -166,21 +164,16 @@ service cloud.firestore {
         || request.resource.data.city is string
       );
 
+      // UPDATE
+      // Owner may edit listing details.
+      // Ownership, creation time and rating aggregates stay unchanged.
+
       allow update: if signedIn()
       && resource.data.userId == request.auth.uid
       && request.resource.data.userId == resource.data.userId
-      && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-        "name",
-        "profession",
-        "description",
-        "price",
-        "priceType",
-        "tags",
-        "updatedAt",
-        "imageUrl",
-        "country",
-        "city"
-      ])
+      && request.resource.data.createdAt == resource.data.createdAt
+      && request.resource.data.rating == resource.data.rating
+      && request.resource.data.ratingCount == resource.data.ratingCount
       && request.resource.data.keys().hasOnly([
         "name",
         "profession",
@@ -189,7 +182,6 @@ service cloud.firestore {
         "priceType",
         "rating",
         "ratingCount",
-        "ratingVerified",
         "userId",
         "tags",
         "createdAt",
@@ -198,30 +190,30 @@ service cloud.firestore {
         "country",
         "city"
       ])
+      && request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly([
+        "name",
+        "profession",
+        "description",
+        "price",
+        "priceType",
+        "tags",
+        "updatedAt",
+        "imageUrl",
+        "country",
+        "city"
+      ])
       && request.resource.data.name is string
       && request.resource.data.profession is string
       && request.resource.data.description is string
-      && (
-        request.resource.data.price is number
-        || request.resource.data.price is string
-      )
+      && request.resource.data.price is string
       && request.resource.data.priceType is string
-      && request.resource.data.rating is number
-      && request.resource.data.rating >= 0
-      && request.resource.data.rating <= 5
-      && request.resource.data.ratingCount is int
-      && request.resource.data.ratingCount >= 0
       && request.resource.data.tags is list
-      && request.resource.data.createdAt is timestamp
-      && (
-        !request.resource.data.keys().hasAny(["updatedAt"])
-        || (
-          request.resource.data.updatedAt is timestamp
-          && request.resource.data.updatedAt == request.time
-        )
-      )
+      && request.resource.data.updatedAt is timestamp
+      && request.resource.data.updatedAt == request.time
       && (
         !request.resource.data.keys().hasAny(["imageUrl"])
+        || request.resource.data.imageUrl == null
         || request.resource.data.imageUrl is string
       )
       && (
@@ -244,25 +236,54 @@ service cloud.firestore {
       match /reviews/{reviewId} {
 
         allow read: if signedIn();
-        // Reviews and rating aggregates are written only by the verified callable.
-        allow create, update, delete: if false;
-      }
 
-      match /ratingStats/{statsId} {
-        allow read, write: if false;
-      }
+        allow create: if signedIn()
+        && request.resource.data.keys().hasOnly([
+          "userId",
+          "userName",
+          "rating",
+          "comment",
+          "timestamp"
+        ])
+        && request.resource.data.keys().hasAll([
+          "userId",
+          "userName",
+          "rating",
+          "comment",
+          "timestamp"
+        ])
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.userId !=
+        get(
+          /databases/$(database)/documents/services/$(serviceId)
+        ).data.userId
+        && request.resource.data.userName is string
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.comment is string
+        && request.resource.data.timestamp is int;
 
-      match /ratingEvidence/{reviewerId} {
-        allow read, write: if false;
-      }
-    }
+        allow update: if signedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId
+        && request.resource.data.keys().hasOnly([
+          "userId",
+          "userName",
+          "rating",
+          "comment",
+          "timestamp"
+        ])
+        && request.resource.data.userName is string
+        && request.resource.data.rating is number
+        && request.resource.data.rating >= 1
+        && request.resource.data.rating <= 5
+        && request.resource.data.comment is string
+        && request.resource.data.timestamp is int;
 
-    // Promotion metadata is public only while the paid placement is active.
-    // Purchases and entitlements remain server-only under private user data.
-    match /servicePromotions/{serviceId} {
-      allow read: if signedIn()
-        && resource.data.expiresAt is timestamp
-        && resource.data.expiresAt > request.time;
+        allow delete: if signedIn()
+        && resource.data.userId == request.auth.uid;
+      }
     }
 
 
@@ -271,6 +292,7 @@ service cloud.firestore {
     // =========================================================
 
     match /chatAccess/{chatId}/participants/{userId} {
+
       allow read, write: if false;
     }
 
@@ -286,6 +308,9 @@ service cloud.firestore {
         resource.data.customerId == request.auth.uid
         || resource.data.providerId == request.auth.uid
       );
+
+
+      // CREATE
 
       allow create: if signedIn()
       && request.resource.data.keys().hasOnly([
@@ -330,6 +355,9 @@ service cloud.firestore {
       && request.resource.data.createdAt == request.time
       && request.resource.data.updatedAt == request.time;
 
+
+      // REQUESTED -> ACCEPTED
+
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
       && resource.data.status == "requested"
@@ -344,6 +372,9 @@ service cloud.firestore {
       && request.resource.data.acceptedAt == request.time
       && request.resource.data.updatedAt is timestamp
       && request.resource.data.updatedAt == request.time;
+
+
+      // REQUESTED -> REJECTED
 
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
@@ -365,6 +396,9 @@ service cloud.firestore {
         || request.resource.data.rejectionReason is string
       );
 
+
+      // REQUESTED -> CANCELLED
+
       allow update: if signedIn()
       && resource.data.customerId == request.auth.uid
       && resource.data.status == "requested"
@@ -388,6 +422,9 @@ service cloud.firestore {
         || request.resource.data.cancellationReason is string
       );
 
+
+      // ACCEPTED -> IN_PROGRESS
+
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
       && resource.data.status == "accepted"
@@ -402,6 +439,9 @@ service cloud.firestore {
       && request.resource.data.startedAt == request.time
       && request.resource.data.updatedAt is timestamp
       && request.resource.data.updatedAt == request.time;
+
+
+      // ACCEPTED -> CANCELLED
 
       allow update: if signedIn()
       && resource.data.customerId == request.auth.uid
@@ -425,6 +465,9 @@ service cloud.firestore {
         !request.resource.data.keys().hasAny(["cancellationReason"])
         || request.resource.data.cancellationReason is string
       );
+
+
+      // IN_PROGRESS -> COMPLETED
 
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
@@ -441,6 +484,9 @@ service cloud.firestore {
       && request.resource.data.updatedAt is timestamp
       && request.resource.data.updatedAt == request.time;
 
+
+      // IN_PROGRESS -> CANCELLED
+
       allow update: if signedIn()
       && resource.data.customerId == request.auth.uid
       && resource.data.status == "in_progress"
@@ -463,6 +509,7 @@ service cloud.firestore {
         !request.resource.data.keys().hasAny(["cancellationReason"])
         || request.resource.data.cancellationReason is string
       );
+
 
       allow delete: if false;
     }
@@ -480,7 +527,9 @@ service cloud.firestore {
         || resource.data.calleeId == request.auth.uid
       );
 
-      // Incoming call: document ID is the callee UID.
+
+      // INCOMING CALL
+
       allow create: if signedIn()
       && callId == request.resource.data.calleeId
       && request.resource.data.callerId == request.auth.uid
@@ -505,7 +554,9 @@ service cloud.firestore {
       && request.resource.data.status == "ringing"
       && request.resource.data.channelName == request.resource.data.callId;
 
-      // Caller-side state: document ID is the caller UID.
+
+      // CALLER STATE
+
       allow create: if signedIn()
       && callId == request.auth.uid
       && request.resource.data.callerId == request.auth.uid
@@ -528,10 +579,15 @@ service cloud.firestore {
       && request.resource.data.status == "calling"
       && request.resource.data.channelName == request.resource.data.callId;
 
+
+      // CALL UPDATE
+
       allow update: if signedIn()
       && request.resource.data.diff(resource.data)
         .affectedKeys()
-        .hasOnly(["status"])
+        .hasOnly([
+        "status"
+      ])
       && (
         (
           resource.data.callerId == request.auth.uid
@@ -565,6 +621,7 @@ service cloud.firestore {
           && request.resource.data.status == "declined"
         )
       );
+
 
       allow delete: if signedIn()
       && (

@@ -127,6 +127,16 @@ dependencies {
         "androidx.swiperefreshlayout:swiperefreshlayout:1.2.0"
     )
 
+    implementation("com.android.billingclient:billing:9.1.0"
+    )
+
+
+
+       implementation(
+               "com.google.ai.client.generativeai:generativeai:0.9.0"
+                    )
+
+
     // =========================================================
     // Firebase BOM + services
     // =========================================================
@@ -185,15 +195,7 @@ dependencies {
         "com.android.billingclient:billing:9.1.0"
     )
 
-    // =========================================================
-    // Google Gemini AI
-    // =========================================================
-
-    implementation(
-        "com.google.ai.client.generativeai:generativeai:0.9.0"
-    )
-
-    // =========================================================
+       // =========================================================
     // Retrofit & OkHttp
     // =========================================================
 

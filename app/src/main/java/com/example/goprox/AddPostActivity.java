@@ -1,14 +1,15 @@
+
 package com.example.goprox;
 
-import android.Manifest;
 import android.content.Intent;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.text.InputFilter;
 import android.text.InputType;
+import android.util.Log;
 import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.Spinner;
@@ -22,9 +23,11 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.firestore.DocumentReference;
+import com.google.firebase.firestore.FieldValue;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.SetOptions;
 import com.google.firebase.storage.FirebaseStorage;
+import com.google.firebase.storage.StorageMetadata;
 import com.google.firebase.storage.StorageReference;
 
 import java.io.InputStream;
@@ -39,6 +42,8 @@ import java.util.regex.Pattern;
 
 public class AddPostActivity extends BaseActivity {
 
+    private static final String TAG = "AddPostActivity";
+
     private static final int PICK_IMAGE_REQUEST = 1001;
 
     private static final int MAX_NAME_LENGTH = 50;
@@ -46,8 +51,11 @@ public class AddPostActivity extends BaseActivity {
     private static final int MAX_DESCRIPTION_LENGTH = 500;
     private static final int MAX_COUNTRY_LENGTH = 60;
     private static final int MAX_CITY_LENGTH = 60;
+
     private static final double MAX_PRICE = 99999;
-    private static final long MAX_IMAGE_SIZE_BYTES = 5L * 1024L * 1024L;
+
+    private static final long MAX_IMAGE_SIZE_BYTES =
+            5L * 1024L * 1024L;
 
     private static final String[] FORBIDDEN_WORDS = {
             "fuck",
@@ -67,19 +75,15 @@ public class AddPostActivity extends BaseActivity {
             "image/webp"
     };
 
-    /*
-     * IMPORTANT:
-     * Do NOT use Pattern.UNICODE_CHARACTER_CLASS here.
-     * Some Android runtimes do not support that flag and the class
-     * initialization crashes before onCreate().
-     */
-    private static final Pattern SERVICE_TEXT_PATTERN = Pattern.compile(
-            "^[\\p{L}\\p{N}\\s.,!?()&+/#'’\\-:]+$"
-    );
+    private static final Pattern SERVICE_TEXT_PATTERN =
+            Pattern.compile(
+                    "^[\\p{L}\\p{N}\\s.,!?()&+/#'’\\-:]+$"
+            );
 
-    private static final Pattern LOCATION_PATTERN = Pattern.compile(
-            "^[\\p{L}\\p{N}\\s.'’\\-]+$"
-    );
+    private static final Pattern LOCATION_PATTERN =
+            Pattern.compile(
+                    "^[\\p{L}\\p{N}\\s.'’\\-]+$"
+            );
 
     private TextInputEditText etName;
     private TextInputEditText etProfession;
@@ -92,6 +96,7 @@ public class AddPostActivity extends BaseActivity {
 
     private MaterialButton btnSelectImage;
     private MaterialButton btnSubmit;
+
     private ImageView ivServiceImage;
 
     private BottomNavigationView bottomNavigationView;
@@ -128,6 +133,7 @@ public class AddPostActivity extends BaseActivity {
     }
 
     private void initializeViews() {
+
         ivServiceImage = findViewById(R.id.ivServiceImage);
         btnSelectImage = findViewById(R.id.btnSelectImage);
 
@@ -146,11 +152,13 @@ public class AddPostActivity extends BaseActivity {
     }
 
     private void initializeFirebase() {
+
         auth = FirebaseAuth.getInstance();
         firestore = FirebaseFirestore.getInstance();
         storage = FirebaseStorage.getInstance();
 
         if (auth.getCurrentUser() == null) {
+
             Toast.makeText(
                     this,
                     "Please log in first",
@@ -165,14 +173,17 @@ public class AddPostActivity extends BaseActivity {
     }
 
     private void setupToolbar() {
+
         androidx.appcompat.widget.Toolbar toolbar =
                 findViewById(R.id.toolbar);
 
         if (toolbar != null) {
+
             setSupportActionBar(toolbar);
 
             if (getSupportActionBar() != null) {
-                getSupportActionBar().setDisplayHomeAsUpEnabled(true);
+                getSupportActionBar()
+                        .setDisplayHomeAsUpEnabled(true);
             }
 
             toolbar.setNavigationOnClickListener(v ->
@@ -182,23 +193,27 @@ public class AddPostActivity extends BaseActivity {
     }
 
     private void setupPriceSpinner() {
+
         String[] priceTypes = {
                 "$ / hour",
                 "Fixed",
                 "Depends on problem"
         };
 
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_spinner_item,
-                priceTypes
-        );
+        ArrayAdapter<String> adapter =
+                new ArrayAdapter<>(
+                        this,
+                        android.R.layout.simple_spinner_item,
+                        priceTypes
+                );
 
         adapter.setDropDownViewResource(
                 android.R.layout.simple_spinner_dropdown_item
         );
 
-        spinnerPriceType.setAdapter(adapter);
+        if (spinnerPriceType != null) {
+            spinnerPriceType.setAdapter(adapter);
+        }
     }
 
     private void setupInputFilters() {
@@ -257,9 +272,11 @@ public class AddPostActivity extends BaseActivity {
     }
 
     private void setupBackHandling() {
+
         getOnBackPressedDispatcher().addCallback(
                 this,
                 new OnBackPressedCallback(true) {
+
                     @Override
                     public void handleOnBackPressed() {
                         handleBackNavigation();
@@ -271,6 +288,7 @@ public class AddPostActivity extends BaseActivity {
     private void handleBackNavigation() {
 
         if (isSubmitting) {
+
             Toast.makeText(
                     this,
                     "Please wait until the operation finishes",
@@ -293,7 +311,8 @@ public class AddPostActivity extends BaseActivity {
 
         editServiceId = intent.getStringExtra("serviceId");
 
-        if (editServiceId == null || editServiceId.trim().isEmpty()) {
+        if (editServiceId == null ||
+                editServiceId.trim().isEmpty()) {
             return;
         }
 
@@ -317,6 +336,7 @@ public class AddPostActivity extends BaseActivity {
         String priceType = intent.getStringExtra("priceType");
         String country = intent.getStringExtra("country");
         String city = intent.getStringExtra("city");
+
         existingImageUrl = intent.getStringExtra("imageUrl");
 
         if (name != null) {
@@ -343,13 +363,17 @@ public class AddPostActivity extends BaseActivity {
             etCity.setText(city);
         }
 
-        if (priceType != null && spinnerPriceType != null) {
+        if (priceType != null &&
+                spinnerPriceType != null) {
 
             ArrayAdapter<String> adapter =
-                    (ArrayAdapter<String>) spinnerPriceType.getAdapter();
+                    (ArrayAdapter<String>)
+                            spinnerPriceType.getAdapter();
 
             if (adapter != null) {
-                int position = adapter.getPosition(priceType);
+
+                int position =
+                        adapter.getPosition(priceType);
 
                 if (position >= 0) {
                     spinnerPriceType.setSelection(position);
@@ -370,7 +394,8 @@ public class AddPostActivity extends BaseActivity {
 
     private void openImagePicker() {
 
-        Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+        Intent intent =
+                new Intent(Intent.ACTION_GET_CONTENT);
 
         intent.setType("image/*");
         intent.addCategory(Intent.CATEGORY_OPENABLE);
@@ -387,6 +412,7 @@ public class AddPostActivity extends BaseActivity {
             int resultCode,
             Intent data
     ) {
+
         super.onActivityResult(
                 requestCode,
                 resultCode,
@@ -409,6 +435,7 @@ public class AddPostActivity extends BaseActivity {
         imageUri = selectedUri;
 
         if (ivServiceImage != null) {
+
             Glide.with(this)
                     .load(imageUri)
                     .centerCrop()
@@ -423,17 +450,20 @@ public class AddPostActivity extends BaseActivity {
             return false;
         }
 
-        String mimeType = getContentResolver()
-                .getType(uri);
+        String mimeType =
+                getContentResolver().getType(uri);
 
         if (mimeType == null) {
             showError("Could not determine image type");
             return false;
         }
 
+        mimeType = mimeType.toLowerCase(Locale.ROOT);
+
         boolean allowedType = false;
 
         for (String allowed : ALLOWED_IMAGE_MIME_TYPES) {
+
             if (allowed.equalsIgnoreCase(mimeType)) {
                 allowedType = true;
                 break;
@@ -441,16 +471,31 @@ public class AddPostActivity extends BaseActivity {
         }
 
         if (!allowedType) {
+
             showError(
                     "Only JPG, PNG and WebP images are allowed"
             );
+
             return false;
         }
 
         long fileSize = getFileSize(uri);
 
+        if (fileSize < 0) {
+
+            showError("Could not determine image size");
+            return false;
+        }
+
+        if (fileSize == 0) {
+
+            showError("Image file is empty");
+            return false;
+        }
+
         if (fileSize > MAX_IMAGE_SIZE_BYTES) {
-            showError("Image must be smaller than 5 MB");
+
+            showError("Image must be 5 MB or smaller");
             return false;
         }
 
@@ -459,41 +504,65 @@ public class AddPostActivity extends BaseActivity {
 
     private long getFileSize(Uri uri) {
 
-        try {
-            android.database.Cursor cursor =
-                    getContentResolver().query(
-                            uri,
-                            null,
-                            null,
-                            null,
-                            null
-                    );
+        try (Cursor cursor =
+                     getContentResolver().query(
+                             uri,
+                             null,
+                             null,
+                             null,
+                             null
+                     )) {
 
             if (cursor != null) {
 
                 int sizeIndex =
                         cursor.getColumnIndex(
-                                android.provider.OpenableColumns.SIZE
+                                OpenableColumns.SIZE
                         );
 
                 if (cursor.moveToFirst() &&
                         sizeIndex >= 0 &&
                         !cursor.isNull(sizeIndex)) {
 
-                    long size = cursor.getLong(sizeIndex);
-
-                    cursor.close();
-
-                    return size;
+                    return cursor.getLong(sizeIndex);
                 }
-
-                cursor.close();
             }
 
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+
+            Log.w(TAG, "Could not read image metadata", e);
         }
 
-        return 0;
+        // Fallback for providers that do not expose file size.
+        try (InputStream inputStream =
+                     getContentResolver().openInputStream(uri)) {
+
+            if (inputStream == null) {
+                return -1;
+            }
+
+            byte[] buffer = new byte[8192];
+
+            long totalBytes = 0;
+
+            int bytesRead;
+
+            while ((bytesRead = inputStream.read(buffer)) != -1) {
+
+                totalBytes += bytesRead;
+
+                if (totalBytes > MAX_IMAGE_SIZE_BYTES) {
+                    return totalBytes;
+                }
+            }
+
+            return totalBytes;
+
+        } catch (Exception e) {
+
+            Log.w(TAG, "Could not measure image size", e);
+            return -1;
+        }
     }
 
     private void addService() {
@@ -542,15 +611,22 @@ public class AddPostActivity extends BaseActivity {
         double price;
 
         try {
+
             price = Double.parseDouble(
                     priceText.replace(",", ".")
             );
+
         } catch (Exception e) {
+
             showError("Invalid price");
             return;
         }
 
-        if (price < 0 || price > MAX_PRICE) {
+        if (Double.isNaN(price) ||
+                Double.isInfinite(price) ||
+                price < 0 ||
+                price > MAX_PRICE) {
+
             showError("Price must be between 0 and 99999");
             return;
         }
@@ -558,6 +634,7 @@ public class AddPostActivity extends BaseActivity {
         setSubmittingState(true);
 
         if (imageUri != null) {
+
             uploadImageAndSave(
                     name,
                     profession,
@@ -567,7 +644,9 @@ public class AddPostActivity extends BaseActivity {
                     country,
                     city
             );
+
         } else {
+
             saveServiceToFirestore(
                     name,
                     profession,
@@ -576,7 +655,8 @@ public class AddPostActivity extends BaseActivity {
                     priceType,
                     country,
                     city,
-                    existingImageUrl
+                    existingImageUrl,
+                    null
             );
         }
     }
@@ -621,26 +701,31 @@ public class AddPostActivity extends BaseActivity {
         }
 
         if (!SERVICE_TEXT_PATTERN.matcher(name).matches()) {
+
             showError("Service name contains invalid characters");
             return false;
         }
 
         if (!SERVICE_TEXT_PATTERN.matcher(profession).matches()) {
+
             showError("Profession contains invalid characters");
             return false;
         }
 
         if (!SERVICE_TEXT_PATTERN.matcher(description).matches()) {
+
             showError("Description contains invalid characters");
             return false;
         }
 
         if (!LOCATION_PATTERN.matcher(country).matches()) {
+
             showError("Country contains invalid characters");
             return false;
         }
 
         if (!LOCATION_PATTERN.matcher(city).matches()) {
+
             showError("City contains invalid characters");
             return false;
         }
@@ -686,6 +771,7 @@ public class AddPostActivity extends BaseActivity {
     ) {
 
         if (imageUri == null) {
+
             saveServiceToFirestore(
                     name,
                     profession,
@@ -694,16 +780,50 @@ public class AddPostActivity extends BaseActivity {
                     priceType,
                     country,
                     city,
-                    existingImageUrl
+                    existingImageUrl,
+                    null
             );
 
             return;
         }
 
+        String mimeType =
+                getContentResolver().getType(imageUri);
+
+        if (mimeType == null) {
+
+            setSubmittingState(false);
+            showError("Could not determine image type");
+            return;
+        }
+
+        String extension;
+
+        switch (mimeType.toLowerCase(Locale.ROOT)) {
+
+            case "image/png":
+                extension = ".png";
+                break;
+
+            case "image/webp":
+                extension = ".webp";
+                break;
+
+            case "image/jpeg":
+            case "image/jpg":
+                extension = ".jpg";
+                break;
+
+            default:
+                setSubmittingState(false);
+                showError("Unsupported image type");
+                return;
+        }
+
         String fileName =
                 userId + "_" +
                         System.currentTimeMillis() +
-                        ".jpg";
+                        extension;
 
         StorageReference imageRef =
                 storage.getReference()
@@ -711,32 +831,47 @@ public class AddPostActivity extends BaseActivity {
                         .child(userId)
                         .child(fileName);
 
-        imageRef.putFile(imageUri)
-                .addOnSuccessListener(taskSnapshot ->
-                        imageRef.getDownloadUrl()
-                                .addOnSuccessListener(downloadUri ->
-                                        saveServiceToFirestore(
-                                                name,
-                                                profession,
-                                                description,
-                                                price,
-                                                priceType,
-                                                country,
-                                                city,
-                                                downloadUri.toString()
-                                        )
-                                )
-                                .addOnFailureListener(e -> {
-                                    setSubmittingState(false);
-                                    showError(
-                                            "Failed to get image URL"
-                                    );
-                                })
-                )
+        StorageMetadata metadata =
+                new StorageMetadata.Builder()
+                        .setContentType(mimeType)
+                        .build();
+
+        imageRef.putFile(imageUri, metadata)
+                .addOnSuccessListener(taskSnapshot -> {
+
+                    imageRef.getDownloadUrl()
+                            .addOnSuccessListener(downloadUri -> {
+
+                                saveServiceToFirestore(
+                                        name,
+                                        profession,
+                                        description,
+                                        price,
+                                        priceType,
+                                        country,
+                                        city,
+                                        downloadUri.toString(),
+                                        imageRef
+                                );
+                            })
+                            .addOnFailureListener(e -> {
+
+                                deleteUploadedImage(imageRef);
+
+                                setSubmittingState(false);
+
+                                showError(
+                                        "Failed to get image URL"
+                                );
+                            });
+                })
                 .addOnFailureListener(e -> {
+
                     setSubmittingState(false);
+
                     showError(
-                            "Failed to upload image"
+                            "Failed to upload image: " +
+                                    e.getMessage()
                     );
                 });
     }
@@ -749,15 +884,19 @@ public class AddPostActivity extends BaseActivity {
             String priceType,
             String country,
             String city,
-            String imageUrl
+            String imageUrl,
+            StorageReference newlyUploadedImageRef
     ) {
 
         if (firestore == null ||
                 userId == null ||
                 userId.trim().isEmpty()) {
 
+            cleanupNewImage(newlyUploadedImageRef);
+
             setSubmittingState(false);
             showError("Database is not available");
+
             return;
         }
 
@@ -767,8 +906,10 @@ public class AddPostActivity extends BaseActivity {
         service.put("name", name);
         service.put("profession", profession);
         service.put("description", description);
-        service.put("price", price);
+
+        service.put("price", String.valueOf(price));
         service.put("priceType", priceType);
+
         service.put("country", country);
         service.put("city", city);
 
@@ -799,7 +940,7 @@ public class AddPostActivity extends BaseActivity {
 
             service.put(
                     "updatedAt",
-                    com.google.firebase.firestore.FieldValue.serverTimestamp()
+                    FieldValue.serverTimestamp()
             );
 
             serviceRef.set(
@@ -807,7 +948,14 @@ public class AddPostActivity extends BaseActivity {
                             SetOptions.merge()
                     )
                     .addOnSuccessListener(unused -> {
+
                         setSubmittingState(false);
+
+                        // Delete the previous image only after
+                        // Firestore successfully saves the new URL.
+                        if (newlyUploadedImageRef != null) {
+                            deleteOldImageAfterUpdate(imageUrl);
+                        }
 
                         Toast.makeText(
                                 this,
@@ -818,6 +966,9 @@ public class AddPostActivity extends BaseActivity {
                         navigateHome();
                     })
                     .addOnFailureListener(e -> {
+
+                        cleanupNewImage(newlyUploadedImageRef);
+
                         setSubmittingState(false);
 
                         showError(
@@ -830,16 +981,15 @@ public class AddPostActivity extends BaseActivity {
 
             service.put("rating", 0.0);
             service.put("ratingCount", 0L);
-            service.put("ratingVerified", true);
 
             service.put(
                     "createdAt",
-                    com.google.firebase.firestore.FieldValue.serverTimestamp()
+                    FieldValue.serverTimestamp()
             );
 
             service.put(
                     "updatedAt",
-                    com.google.firebase.firestore.FieldValue.serverTimestamp()
+                    FieldValue.serverTimestamp()
             );
 
             firestore.collection("services")
@@ -847,7 +997,6 @@ public class AddPostActivity extends BaseActivity {
                     .addOnSuccessListener(documentReference -> {
 
                         setSubmittingState(false);
-                        GoProxAnalytics.logProviderListingCreated(this);
 
                         Toast.makeText(
                                 this,
@@ -859,6 +1008,8 @@ public class AddPostActivity extends BaseActivity {
                     })
                     .addOnFailureListener(e -> {
 
+                        cleanupNewImage(newlyUploadedImageRef);
+
                         setSubmittingState(false);
 
                         showError(
@@ -866,6 +1017,72 @@ public class AddPostActivity extends BaseActivity {
                                         e.getMessage()
                         );
                     });
+        }
+    }
+
+    private void cleanupNewImage(
+            StorageReference imageRef
+    ) {
+
+        if (imageRef == null) {
+            return;
+        }
+
+        deleteUploadedImage(imageRef);
+    }
+
+    private void deleteUploadedImage(
+            StorageReference imageRef
+    ) {
+
+        if (imageRef == null) {
+            return;
+        }
+
+        imageRef.delete()
+                .addOnFailureListener(e ->
+                        Log.w(
+                                TAG,
+                                "Could not clean up uploaded image",
+                                e
+                        )
+                );
+    }
+
+    private void deleteOldImageAfterUpdate(
+            String newImageUrl
+    ) {
+
+        if (existingImageUrl == null ||
+                existingImageUrl.trim().isEmpty()) {
+            return;
+        }
+
+        if (existingImageUrl.equals(newImageUrl)) {
+            return;
+        }
+
+        try {
+
+            StorageReference oldImageRef =
+                    storage.getReferenceFromUrl(existingImageUrl);
+
+            oldImageRef.delete()
+                    .addOnFailureListener(e ->
+                            Log.w(
+                                    TAG,
+                                    "Could not delete previous service image",
+                                    e
+                            )
+                    );
+
+        } catch (Exception e) {
+
+            Log.w(
+                    TAG,
+                    "Previous image URL is not a valid Storage reference",
+                    e
+            );
         }
     }
 
@@ -905,12 +1122,10 @@ public class AddPostActivity extends BaseActivity {
 
         for (String word : words) {
 
-            word = word
-                    .replaceAll(
-                            "[^\\p{L}\\p{N}]",
-                            ""
-                    )
-                    .trim();
+            word = word.replaceAll(
+                    "[^\\p{L}\\p{N}]",
+                    ""
+            ).trim();
 
             if (word.isEmpty()) {
                 continue;
@@ -934,8 +1149,7 @@ public class AddPostActivity extends BaseActivity {
             return "";
         }
 
-        return editText
-                .getText()
+        return editText.getText()
                 .toString()
                 .trim();
     }
@@ -945,15 +1159,19 @@ public class AddPostActivity extends BaseActivity {
         isSubmitting = submitting;
 
         if (btnSubmit != null) {
+
             btnSubmit.setEnabled(!submitting);
 
             if (submitting) {
+
                 btnSubmit.setText(
                         isEditMode
                                 ? "Updating..."
                                 : "Adding..."
                 );
+
             } else {
+
                 btnSubmit.setText(
                         isEditMode
                                 ? "Update Service"

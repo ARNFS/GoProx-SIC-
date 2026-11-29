@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.content.Context;
@@ -41,51 +42,81 @@ public class SpecialistAdapter extends RecyclerView.Adapter<SpecialistAdapter.Vi
     @NonNull
     @Override
     public ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        View view = LayoutInflater.from(context).inflate(R.layout.item_service, parent, false);
+        View view = LayoutInflater.from(context)
+                .inflate(R.layout.item_service, parent, false);
         return new ViewHolder(view);
     }
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
-        if (serviceList == null || position < 0 || position >= serviceList.size()) return;
+        if (serviceList == null || position < 0 || position >= serviceList.size()) {
+            return;
+        }
 
         Service service = serviceList.get(position);
-        if (service == null) return;
+        if (service == null) {
+            return;
+        }
 
         if (holder.tvName != null) {
-            holder.tvName.setText(service.getName() != null ? service.getName() : "");
-        }
-        if (holder.tvProfession != null) {
-            holder.tvProfession.setText(service.getProfession() != null ? service.getProfession() : "");
-            try {
-                holder.tvProfession.setTextColor(ContextCompat.getColor(context, R.color.red));
-            } catch (Exception ignored) {}
-        }
-        // 🔥 DESCRIPTION — CLICKABLE LINKS
-        if (holder.tvDescription != null) {
-            String desc = service.getDescription() != null ? service.getDescription() : "";
-            holder.tvDescription.setLinksClickable(true);
-            holder.tvDescription.setMovementMethod(LinkMovementMethod.getInstance());
-            holder.tvDescription.setText(Html.fromHtml(desc, Html.FROM_HTML_MODE_LEGACY));
-            try {
-                holder.tvDescription.setTextColor(ContextCompat.getColor(context, R.color.blue));
-            } catch (Exception ignored) {}
-        }
-        if (holder.tvPrice != null) {
-            String price = service.getPrice() != null ? service.getPrice() : "";
-            String priceType = service.getPriceType();
-            holder.tvPrice.setText(
-                    priceType != null && !priceType.trim().isEmpty()
-                            ? price + " / " + priceType.trim()
-                            : price
+            holder.tvName.setText(
+                    service.getName() != null ? service.getName() : ""
             );
         }
+
+        if (holder.tvProfession != null) {
+            holder.tvProfession.setText(
+                    service.getProfession() != null
+                            ? service.getProfession()
+                            : ""
+            );
+
+            try {
+                holder.tvProfession.setTextColor(
+                        ContextCompat.getColor(context, R.color.red)
+                );
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (holder.tvDescription != null) {
+            String desc = service.getDescription() != null
+                    ? service.getDescription()
+                    : "";
+
+            holder.tvDescription.setLinksClickable(true);
+            holder.tvDescription.setMovementMethod(
+                    LinkMovementMethod.getInstance()
+            );
+            holder.tvDescription.setText(
+                    Html.fromHtml(desc, Html.FROM_HTML_MODE_LEGACY)
+            );
+
+            try {
+                holder.tvDescription.setTextColor(
+                        ContextCompat.getColor(context, R.color.blue)
+                );
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (holder.tvPrice != null) {
+            holder.tvPrice.setText(
+                    ServicePriceFormatter.format(
+                            service.getPrice(),
+                            service.getPriceType()
+                    )
+            );
+        }
+
         if (holder.ratingBar != null) {
             holder.ratingBar.setRating(service.getRating());
         }
 
         if (holder.ivProfile != null) {
-            if (service.getImageUrl() != null && !service.getImageUrl().isEmpty() && context != null) {
+            if (service.getImageUrl() != null
+                    && !service.getImageUrl().isEmpty()
+                    && context != null) {
                 try {
                     Glide.with(context)
                             .load(service.getImageUrl())
@@ -93,16 +124,21 @@ public class SpecialistAdapter extends RecyclerView.Adapter<SpecialistAdapter.Vi
                             .error(R.drawable.ic_profile_placeholder)
                             .into(holder.ivProfile);
                 } catch (Exception e) {
-                    holder.ivProfile.setImageResource(R.drawable.ic_profile_placeholder);
+                    holder.ivProfile.setImageResource(
+                            R.drawable.ic_profile_placeholder
+                    );
                 }
             } else {
-                holder.ivProfile.setImageResource(R.drawable.ic_profile_placeholder);
+                holder.ivProfile.setImageResource(
+                        R.drawable.ic_profile_placeholder
+                );
             }
         }
 
         if (holder.tvLocation != null && holder.ivLocation != null) {
             String country = service.getCountry();
             String city = service.getCity();
+
             boolean hasCountry = country != null && !country.isEmpty();
             boolean hasCity = city != null && !city.isEmpty();
 
@@ -127,6 +163,7 @@ public class SpecialistAdapter extends RecyclerView.Adapter<SpecialistAdapter.Vi
         holder.itemView.setOnClickListener(v -> {
             if (listener != null) {
                 int pos = holder.getAdapterPosition();
+
                 if (pos != RecyclerView.NO_POSITION) {
                     listener.onItemClick(pos);
                 }
@@ -152,6 +189,7 @@ public class SpecialistAdapter extends RecyclerView.Adapter<SpecialistAdapter.Vi
 
         ViewHolder(View itemView) {
             super(itemView);
+
             ivProfile = itemView.findViewById(R.id.ivServiceImage);
             ivLocation = itemView.findViewById(R.id.ivLocation);
             tvName = itemView.findViewById(R.id.tvServiceName);

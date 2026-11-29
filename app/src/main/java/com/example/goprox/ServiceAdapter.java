@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.text.Html;
@@ -15,7 +16,6 @@ import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
-import com.google.firebase.auth.FirebaseAuth;
 
 import java.util.List;
 import java.util.HashSet;
@@ -45,7 +45,9 @@ public class ServiceAdapter extends RecyclerView.Adapter<ServiceAdapter.ViewHold
     }
 
     public void setSponsoredServiceIds(Set<String> serviceIds) {
-        sponsoredServiceIds = serviceIds == null ? new HashSet<>() : new HashSet<>(serviceIds);
+        sponsoredServiceIds = serviceIds == null
+                ? new HashSet<>()
+                : new HashSet<>(serviceIds);
         notifyDataSetChanged();
     }
 
@@ -63,57 +65,107 @@ public class ServiceAdapter extends RecyclerView.Adapter<ServiceAdapter.ViewHold
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
-        if (serviceList == null || position < 0 || position >= serviceList.size()) return;
+        if (serviceList == null || position < 0 || position >= serviceList.size()) {
+            return;
+        }
 
         Service service = serviceList.get(position);
-        if (service == null) return;
+        if (service == null) {
+            return;
+        }
 
         if (holder.tvName != null) {
-            holder.tvName.setText(service.getName() != null ? service.getName() : "");
-        }
-        if (holder.tvSponsored != null) {
-            boolean sponsored = service.getId() != null && sponsoredServiceIds.contains(service.getId());
-            holder.tvSponsored.setVisibility(sponsored ? View.VISIBLE : View.GONE);
-        }
-        if (holder.tvProfession != null) {
-            holder.tvProfession.setText(service.getProfession() != null ? service.getProfession() : "");
-            try {
-                holder.tvProfession.setTextColor(
-                        ContextCompat.getColor(holder.itemView.getContext(), R.color.red));
-            } catch (Exception ignored) {}
-        }
-        if (holder.tvDescription != null) {
-            String desc = service.getDescription() != null ? service.getDescription() : "";
-            holder.tvDescription.setLinksClickable(true);
-            holder.tvDescription.setMovementMethod(LinkMovementMethod.getInstance());
-            holder.tvDescription.setText(Html.fromHtml(desc, Html.FROM_HTML_MODE_LEGACY));
-            try {
-                holder.tvDescription.setTextColor(
-                        ContextCompat.getColor(holder.itemView.getContext(), R.color.blue));
-            } catch (Exception ignored) {}
-        }
-        if (holder.tvPrice != null) {
-            String price = service.getPrice() != null ? service.getPrice() : "";
-            String priceType = service.getPriceType();
-            holder.tvPrice.setText(
-                    priceType != null && !priceType.trim().isEmpty()
-                            ? price + " / " + priceType.trim()
-                            : price
+            holder.tvName.setText(
+                    service.getName() != null ? service.getName() : ""
             );
         }
+
+        if (holder.tvSponsored != null) {
+            boolean sponsored = service.getId() != null
+                    && sponsoredServiceIds.contains(service.getId());
+
+            holder.tvSponsored.setVisibility(
+                    sponsored ? View.VISIBLE : View.GONE
+            );
+        }
+
+        if (holder.tvProfession != null) {
+            holder.tvProfession.setText(
+                    service.getProfession() != null
+                            ? service.getProfession()
+                            : ""
+            );
+
+            try {
+                holder.tvProfession.setTextColor(
+                        ContextCompat.getColor(
+                                holder.itemView.getContext(),
+                                R.color.red
+                        )
+                );
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (holder.tvDescription != null) {
+            String desc = service.getDescription() != null
+                    ? service.getDescription()
+                    : "";
+
+            holder.tvDescription.setLinksClickable(true);
+            holder.tvDescription.setMovementMethod(
+                    LinkMovementMethod.getInstance()
+            );
+            holder.tvDescription.setText(
+                    Html.fromHtml(desc, Html.FROM_HTML_MODE_LEGACY)
+            );
+
+            try {
+                holder.tvDescription.setTextColor(
+                        ContextCompat.getColor(
+                                holder.itemView.getContext(),
+                                R.color.blue
+                        )
+                );
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (holder.tvPrice != null) {
+            holder.tvPrice.setText(
+                    ServicePriceFormatter.format(
+                            service.getPrice(),
+                            service.getPriceType()
+                    )
+            );
+        }
+
         if (holder.ratingBar != null) {
             holder.ratingBar.setRating(service.getRating());
-            boolean hasVerifiedRating = service.isRatingVerified() && service.getRatingCount() > 0;
-            holder.ratingBar.setVisibility(hasVerifiedRating ? View.VISIBLE : View.GONE);
+
+            boolean hasVerifiedRating = service.isRatingVerified()
+                    && service.getRatingCount() > 0;
+
+            holder.ratingBar.setVisibility(
+                    hasVerifiedRating ? View.VISIBLE : View.GONE
+            );
+
             if (holder.tvRatingSummary != null) {
-                holder.tvRatingSummary.setVisibility(hasVerifiedRating ? View.GONE : View.VISIBLE);
-                holder.tvRatingSummary.setText(service.isRatingVerified()
-                        ? "No reviews yet" : "Older rating not verified");
+                holder.tvRatingSummary.setVisibility(
+                        hasVerifiedRating ? View.GONE : View.VISIBLE
+                );
+
+                holder.tvRatingSummary.setText(
+                        service.isRatingVerified()
+                                ? "No reviews yet"
+                                : "Older rating not verified"
+                );
             }
         }
 
         if (holder.ivProfile != null) {
-            if (service.getImageUrl() != null && !service.getImageUrl().isEmpty()) {
+            if (service.getImageUrl() != null
+                    && !service.getImageUrl().isEmpty()) {
                 try {
                     Glide.with(holder.itemView.getContext())
                             .load(service.getImageUrl())
@@ -121,15 +173,20 @@ public class ServiceAdapter extends RecyclerView.Adapter<ServiceAdapter.ViewHold
                             .error(R.drawable.ic_profile_placeholder)
                             .into(holder.ivProfile);
                 } catch (Exception e) {
-                    holder.ivProfile.setImageResource(R.drawable.ic_profile_placeholder);
+                    holder.ivProfile.setImageResource(
+                            R.drawable.ic_profile_placeholder
+                    );
                 }
             } else {
-                holder.ivProfile.setImageResource(R.drawable.ic_profile_placeholder);
+                holder.ivProfile.setImageResource(
+                        R.drawable.ic_profile_placeholder
+                );
             }
         }
 
         String country = service.getCountry();
         String city = service.getCity();
+
         boolean hasCountry = country != null && !country.isEmpty();
         boolean hasCity = city != null && !city.isEmpty();
 
@@ -152,25 +209,26 @@ public class ServiceAdapter extends RecyclerView.Adapter<ServiceAdapter.ViewHold
             }
         }
 
-        // Click
         holder.itemView.setOnClickListener(v -> {
             if (listener != null) {
                 int pos = holder.getAdapterPosition();
+
                 if (pos != RecyclerView.NO_POSITION) {
                     listener.onItemClick(pos);
                 }
             }
         });
 
-        // 🔥 LONG CLICK
         holder.itemView.setOnLongClickListener(v -> {
             if (longClickListener != null) {
                 int pos = holder.getAdapterPosition();
+
                 if (pos != RecyclerView.NO_POSITION) {
                     longClickListener.onItemLongClick(pos);
                     return true;
                 }
             }
+
             return false;
         });
     }
@@ -187,12 +245,14 @@ public class ServiceAdapter extends RecyclerView.Adapter<ServiceAdapter.ViewHold
 
     static class ViewHolder extends RecyclerView.ViewHolder {
         ImageView ivProfile, ivLocation;
-        TextView tvName, tvProfession, tvDescription, tvPrice, tvLocation, tvSponsored, tvRatingSummary;
+        TextView tvName, tvProfession, tvDescription, tvPrice;
+        TextView tvLocation, tvSponsored, tvRatingSummary;
         RatingBar ratingBar;
         CardView cardView;
 
         ViewHolder(View itemView) {
             super(itemView);
+
             ivProfile = itemView.findViewById(R.id.ivServiceImage);
             ivLocation = itemView.findViewById(R.id.ivLocation);
             tvName = itemView.findViewById(R.id.tvServiceName);
