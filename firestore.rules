@@ -3,10 +3,6 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // =========================================================
-    // COMMON
-    // =========================================================
-
     function signedIn() {
       return request.auth != null;
     }
@@ -15,27 +11,17 @@ service cloud.firestore {
       return signedIn() && request.auth.uid == uid;
     }
 
-
-    // =========================================================
     // USERS
-    // =========================================================
-
     match /users/{userId} {
-
-      allow read: if signedIn();
+      allow read: if isOwner(userId);
 
       allow create: if signedIn()
       && request.auth.uid == userId
       && request.resource.data.keys().hasOnly([
-        "name",
-        "email",
-        "uid",
-        "photoUrl"
+        "name", "email", "uid", "photoUrl"
       ])
       && request.resource.data.keys().hasAll([
-        "name",
-        "email",
-        "uid"
+        "name", "email", "uid"
       ])
       && request.resource.data.name is string
       && request.resource.data.email is string
@@ -51,10 +37,7 @@ service cloud.firestore {
       && resource.data.uid == request.auth.uid
       && request.resource.data.uid == resource.data.uid
       && request.resource.data.keys().hasOnly([
-        "name",
-        "email",
-        "uid",
-        "photoUrl"
+        "name", "email", "uid", "photoUrl"
       ])
       && request.resource.data.name is string
       && request.resource.data.email is string
@@ -68,72 +51,35 @@ service cloud.firestore {
       && resource.data.uid == request.auth.uid;
     }
 
-
-    // =========================================================
     // PRIVATE USER DATA
-    // =========================================================
-
     match /users/{userId}/private/{privateDoc} {
-
       allow read: if false;
 
       allow create, update: if isOwner(userId)
       && privateDoc == "device"
-      && request.resource.data.keys().hasOnly([
-        "fcmToken"
-      ])
-      && request.resource.data.keys().hasAll([
-        "fcmToken"
-      ])
+      && request.resource.data.keys().hasOnly(["fcmToken"])
+      && request.resource.data.keys().hasAll(["fcmToken"])
       && request.resource.data.fcmToken is string;
 
       allow delete: if isOwner(userId)
       && privateDoc == "device";
     }
 
-
-    // =========================================================
     // SERVICES
-    // =========================================================
-
     match /services/{serviceId} {
-
       allow read: if signedIn();
-
-      // CREATE
-      // price is a string.
-      // createdAt and updatedAt are server timestamps.
-      // imageUrl is optional.
 
       allow create: if signedIn()
       && request.resource.data.keys().hasOnly([
-        "name",
-        "profession",
-        "description",
-        "price",
-        "priceType",
-        "rating",
-        "ratingCount",
-        "userId",
-        "tags",
-        "createdAt",
-        "updatedAt",
-        "imageUrl",
-        "country",
-        "city"
+        "name", "profession", "description", "price",
+        "priceType", "rating", "ratingCount", "userId",
+        "tags", "createdAt", "updatedAt", "imageUrl",
+        "country", "city"
       ])
       && request.resource.data.keys().hasAll([
-        "name",
-        "profession",
-        "description",
-        "price",
-        "priceType",
-        "rating",
-        "ratingCount",
-        "userId",
-        "tags",
-        "createdAt",
-        "updatedAt"
+        "name", "profession", "description", "price",
+        "priceType", "rating", "ratingCount", "userId",
+        "tags", "createdAt", "updatedAt"
       ])
       && request.resource.data.userId == request.auth.uid
       && request.resource.data.name is string
@@ -164,44 +110,25 @@ service cloud.firestore {
         || request.resource.data.city is string
       );
 
-      // UPDATE
-      // Owner may edit listing details.
-      // Ownership, creation time and rating aggregates stay unchanged.
-
       allow update: if signedIn()
       && resource.data.userId == request.auth.uid
       && request.resource.data.userId == resource.data.userId
       && request.resource.data.createdAt == resource.data.createdAt
       && request.resource.data.rating == resource.data.rating
       && request.resource.data.ratingCount == resource.data.ratingCount
+      && request.resource.data.get("ratingVerified", false)
+      == resource.data.get("ratingVerified", false)
       && request.resource.data.keys().hasOnly([
-        "name",
-        "profession",
-        "description",
-        "price",
-        "priceType",
-        "rating",
-        "ratingCount",
-        "userId",
-        "tags",
-        "createdAt",
-        "updatedAt",
-        "imageUrl",
-        "country",
-        "city"
+        "name", "profession", "description", "price",
+        "priceType", "rating", "ratingCount", "ratingVerified",
+        "userId", "tags", "createdAt", "updatedAt",
+        "imageUrl", "country", "city"
       ])
       && request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly([
-        "name",
-        "profession",
-        "description",
-        "price",
-        "priceType",
-        "tags",
-        "updatedAt",
-        "imageUrl",
-        "country",
-        "city"
+        "name", "profession", "description", "price",
+        "priceType", "tags", "updatedAt", "imageUrl",
+        "country", "city"
       ])
       && request.resource.data.name is string
       && request.resource.data.profession is string
@@ -228,114 +155,45 @@ service cloud.firestore {
       allow delete: if signedIn()
       && resource.data.userId == request.auth.uid;
 
-
-      // =======================================================
       // REVIEWS
-      // =======================================================
-
       match /reviews/{reviewId} {
-
         allow read: if signedIn();
 
-        allow create: if signedIn()
-        && request.resource.data.keys().hasOnly([
-          "userId",
-          "userName",
-          "rating",
-          "comment",
-          "timestamp"
-        ])
-        && request.resource.data.keys().hasAll([
-          "userId",
-          "userName",
-          "rating",
-          "comment",
-          "timestamp"
-        ])
-        && request.resource.data.userId == request.auth.uid
-        && request.resource.data.userId !=
-        get(
-          /databases/$(database)/documents/services/$(serviceId)
-        ).data.userId
-        && request.resource.data.userName is string
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-        && request.resource.data.comment is string
-        && request.resource.data.timestamp is int;
-
-        allow update: if signedIn()
-        && resource.data.userId == request.auth.uid
-        && request.resource.data.userId == resource.data.userId
-        && request.resource.data.keys().hasOnly([
-          "userId",
-          "userName",
-          "rating",
-          "comment",
-          "timestamp"
-        ])
-        && request.resource.data.userName is string
-        && request.resource.data.rating is number
-        && request.resource.data.rating >= 1
-        && request.resource.data.rating <= 5
-        && request.resource.data.comment is string
-        && request.resource.data.timestamp is int;
-
-        allow delete: if signedIn()
-        && resource.data.userId == request.auth.uid;
+        // Only submitServiceReview (Admin SDK) can write reviews.
+        allow create, update, delete: if false;
       }
     }
 
+    // SERVICE PROMOTIONS
+    match /servicePromotions/{serviceId} {
+      allow read: if signedIn()
+      && resource.data.expiresAt is timestamp
+      && resource.data.expiresAt > request.time;
+    }
 
-    // =========================================================
     // CHAT ACCESS CONTROL
-    // =========================================================
-
     match /chatAccess/{chatId}/participants/{userId} {
-
       allow read, write: if false;
     }
 
-
-    // =========================================================
     // SERVICE REQUESTS
-    // =========================================================
-
     match /serviceRequests/{requestId} {
-
       allow read: if signedIn()
       && (
         resource.data.customerId == request.auth.uid
         || resource.data.providerId == request.auth.uid
       );
 
-
-      // CREATE
-
       allow create: if signedIn()
       && request.resource.data.keys().hasOnly([
-        "requestId",
-        "serviceId",
-        "customerId",
-        "providerId",
-        "status",
-        "message",
-        "requestedPrice",
-        "priceType",
-        "createdAt",
-        "updatedAt"
+        "requestId", "serviceId", "customerId", "providerId",
+        "status", "message", "requestedPrice", "priceType",
+        "createdAt", "updatedAt"
       ])
       && request.resource.data.keys().hasAll([
-        "requestId",
-        "serviceId",
-        "customerId",
-        "providerId",
-        "status",
-        "message",
-        "requestedPrice",
-        "priceType",
-        "createdAt",
-        "updatedAt"
+        "requestId", "serviceId", "customerId", "providerId",
+        "status", "message", "requestedPrice", "priceType",
+        "createdAt", "updatedAt"
       ])
       && request.resource.data.requestId == requestId
       && request.resource.data.serviceId is string
@@ -355,37 +213,26 @@ service cloud.firestore {
       && request.resource.data.createdAt == request.time
       && request.resource.data.updatedAt == request.time;
 
-
       // REQUESTED -> ACCEPTED
-
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
       && resource.data.status == "requested"
       && request.resource.data.status == "accepted"
       && request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly([
-        "status",
-        "acceptedAt",
-        "updatedAt"
-      ])
+        .hasOnly(["status", "acceptedAt", "updatedAt"])
       && request.resource.data.acceptedAt is timestamp
       && request.resource.data.acceptedAt == request.time
       && request.resource.data.updatedAt is timestamp
       && request.resource.data.updatedAt == request.time;
 
-
       // REQUESTED -> REJECTED
-
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
       && resource.data.status == "requested"
       && request.resource.data.status == "rejected"
       && request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly([
-        "status",
-        "rejectedAt",
-        "rejectionReason",
-        "updatedAt"
+        "status", "rejectedAt", "rejectionReason", "updatedAt"
       ])
       && request.resource.data.rejectedAt is timestamp
       && request.resource.data.rejectedAt == request.time
@@ -396,20 +243,15 @@ service cloud.firestore {
         || request.resource.data.rejectionReason is string
       );
 
-
       // REQUESTED -> CANCELLED
-
       allow update: if signedIn()
       && resource.data.customerId == request.auth.uid
       && resource.data.status == "requested"
       && request.resource.data.status == "cancelled"
       && request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly([
-        "status",
-        "cancelledAt",
-        "cancelledBy",
-        "cancellationReason",
-        "updatedAt"
+        "status", "cancelledAt", "cancelledBy",
+        "cancellationReason", "updatedAt"
       ])
       && request.resource.data.cancelledAt is timestamp
       && request.resource.data.cancelledAt == request.time
@@ -422,38 +264,27 @@ service cloud.firestore {
         || request.resource.data.cancellationReason is string
       );
 
-
       // ACCEPTED -> IN_PROGRESS
-
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
       && resource.data.status == "accepted"
       && request.resource.data.status == "in_progress"
       && request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly([
-        "status",
-        "startedAt",
-        "updatedAt"
-      ])
+        .hasOnly(["status", "startedAt", "updatedAt"])
       && request.resource.data.startedAt is timestamp
       && request.resource.data.startedAt == request.time
       && request.resource.data.updatedAt is timestamp
       && request.resource.data.updatedAt == request.time;
 
-
       // ACCEPTED -> CANCELLED
-
       allow update: if signedIn()
       && resource.data.customerId == request.auth.uid
       && resource.data.status == "accepted"
       && request.resource.data.status == "cancelled"
       && request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly([
-        "status",
-        "cancelledAt",
-        "cancelledBy",
-        "cancellationReason",
-        "updatedAt"
+        "status", "cancelledAt", "cancelledBy",
+        "cancellationReason", "updatedAt"
       ])
       && request.resource.data.cancelledAt is timestamp
       && request.resource.data.cancelledAt == request.time
@@ -466,38 +297,27 @@ service cloud.firestore {
         || request.resource.data.cancellationReason is string
       );
 
-
       // IN_PROGRESS -> COMPLETED
-
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
       && resource.data.status == "in_progress"
       && request.resource.data.status == "completed"
       && request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly([
-        "status",
-        "completedAt",
-        "updatedAt"
-      ])
+        .hasOnly(["status", "completedAt", "updatedAt"])
       && request.resource.data.completedAt is timestamp
       && request.resource.data.completedAt == request.time
       && request.resource.data.updatedAt is timestamp
       && request.resource.data.updatedAt == request.time;
 
-
       // IN_PROGRESS -> CANCELLED
-
       allow update: if signedIn()
       && resource.data.customerId == request.auth.uid
       && resource.data.status == "in_progress"
       && request.resource.data.status == "cancelled"
       && request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly([
-        "status",
-        "cancelledAt",
-        "cancelledBy",
-        "cancellationReason",
-        "updatedAt"
+        "status", "cancelledAt", "cancelledBy",
+        "cancellationReason", "updatedAt"
       ])
       && request.resource.data.cancelledAt is timestamp
       && request.resource.data.cancelledAt == request.time
@@ -510,39 +330,25 @@ service cloud.firestore {
         || request.resource.data.cancellationReason is string
       );
 
-
       allow delete: if false;
     }
 
-
-    // =========================================================
     // CALLS
-    // =========================================================
-
     match /calls/{callId} {
-
       allow read: if signedIn()
       && (
         resource.data.callerId == request.auth.uid
         || resource.data.calleeId == request.auth.uid
       );
 
-
       // INCOMING CALL
-
       allow create: if signedIn()
       && callId == request.resource.data.calleeId
       && request.resource.data.callerId == request.auth.uid
       && request.resource.data.calleeId != request.auth.uid
       && request.resource.data.keys().hasOnly([
-        "callId",
-        "callerId",
-        "calleeId",
-        "callerName",
-        "callerPhotoUrl",
-        "channelName",
-        "serviceTitle",
-        "status"
+        "callId", "callerId", "calleeId", "callerName",
+        "callerPhotoUrl", "channelName", "serviceTitle", "status"
       ])
       && request.resource.data.callId is string
       && request.resource.data.callerId is string
@@ -554,9 +360,7 @@ service cloud.firestore {
       && request.resource.data.status == "ringing"
       && request.resource.data.channelName == request.resource.data.callId;
 
-
       // CALLER STATE
-
       allow create: if signedIn()
       && callId == request.auth.uid
       && request.resource.data.callerId == request.auth.uid
@@ -564,12 +368,8 @@ service cloud.firestore {
       && request.resource.data.calleeId != request.auth.uid
       && request.resource.data.otherUserId == request.resource.data.calleeId
       && request.resource.data.keys().hasOnly([
-        "callId",
-        "callerId",
-        "calleeId",
-        "otherUserId",
-        "channelName",
-        "status"
+        "callId", "callerId", "calleeId",
+        "otherUserId", "channelName", "status"
       ])
       && request.resource.data.callId is string
       && request.resource.data.callerId is string
@@ -579,15 +379,10 @@ service cloud.firestore {
       && request.resource.data.status == "calling"
       && request.resource.data.channelName == request.resource.data.callId;
 
-
       // CALL UPDATE
-
       allow update: if signedIn()
-      && request.resource.data.diff(resource.data)
-        .affectedKeys()
-        .hasOnly([
-        "status"
-      ])
+      && request.resource.data.diff(resource.data).affectedKeys()
+        .hasOnly(["status"])
       && (
         (
           resource.data.callerId == request.auth.uid
@@ -622,7 +417,6 @@ service cloud.firestore {
         )
       );
 
-
       allow delete: if signedIn()
       && (
         resource.data.callerId == request.auth.uid
@@ -630,27 +424,16 @@ service cloud.firestore {
       );
     }
 
-
-    // =========================================================
     // COMPLAINTS
-    // =========================================================
-
     match /complaints/{complaintId} {
-
       allow create: if signedIn()
       && request.resource.data.keys().hasOnly([
-        "serviceId",
-        "reporterId",
-        "targetUserId",
-        "reason",
-        "timestamp"
+        "serviceId", "reporterId", "targetUserId",
+        "reason", "timestamp"
       ])
       && request.resource.data.keys().hasAll([
-        "serviceId",
-        "reporterId",
-        "targetUserId",
-        "reason",
-        "timestamp"
+        "serviceId", "reporterId", "targetUserId",
+        "reason", "timestamp"
       ])
       && request.resource.data.reporterId == request.auth.uid
       && request.resource.data.serviceId is string
@@ -665,11 +448,7 @@ service cloud.firestore {
       allow read, update, delete: if false;
     }
 
-
-    // =========================================================
     // DEFAULT DENY
-    // =========================================================
-
     match /{document=**} {
       allow read, write: if false;
     }
