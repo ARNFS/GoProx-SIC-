@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.content.Intent;
@@ -25,6 +26,7 @@ import com.google.firebase.auth.FirebaseUser;
 import com.google.firebase.auth.GoogleAuthProvider;
 
 public class LoginActivity extends AppCompatActivity {
+
     private Button btnGoogle, btnEmail, btnForgotPassword;
     private EditText etEmail, etPassword;
     private ProgressBar pbLoading;
@@ -56,30 +58,38 @@ public class LoginActivity extends AppCompatActivity {
         }
 
         auth = FirebaseAuth.getInstance();
+
         googleLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(), result -> {
                     if (result.getResultCode() != RESULT_OK || result.getData() == null) {
                         setBusy(false);
-                        return; // User cancelled Google sign-in.
+                        return;
                     }
+
                     try {
                         GoogleSignInAccount account = GoogleSignIn
                                 .getSignedInAccountFromIntent(result.getData())
                                 .getResult(ApiException.class);
+
                         if (account == null || account.getIdToken() == null) {
                             setBusy(false);
                             showMessage("Google couldn't verify this sign-in. Try again.");
                             return;
                         }
-                        AuthCredential credential = GoogleAuthProvider.getCredential(account.getIdToken(), null);
+
+                        AuthCredential credential = GoogleAuthProvider.getCredential(
+                                account.getIdToken(), null);
+
                         auth.signInWithCredential(credential).addOnCompleteListener(this, task -> {
                             if (!task.isSuccessful()) {
                                 setBusy(false);
                                 showMessage(AuthErrorMessages.signIn(task.getException()));
                                 return;
                             }
+
                             finishSignIn(auth.getCurrentUser());
                         });
+
                     } catch (ApiException error) {
                         setBusy(false);
                         showMessage("Google sign-in was cancelled or couldn't be completed.");
@@ -87,11 +97,14 @@ public class LoginActivity extends AppCompatActivity {
                 });
 
         try {
-            GoogleSignInOptions options = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            GoogleSignInOptions options = new GoogleSignInOptions.Builder(
+                    GoogleSignInOptions.DEFAULT_SIGN_IN)
                     .requestIdToken(getString(R.string.default_web_client_id))
                     .requestEmail()
                     .build();
+
             googleSignInClient = GoogleSignIn.getClient(this, options);
+
         } catch (RuntimeException error) {
             googleSignInClient = null;
         }
@@ -99,6 +112,7 @@ public class LoginActivity extends AppCompatActivity {
         btnGoogle.setOnClickListener(v -> startGoogleSignIn());
         btnEmail.setOnClickListener(v -> loginWithEmail());
         btnForgotPassword.setOnClickListener(v -> forgotPassword());
+
         if (tvGoToRegister != null) {
             tvGoToRegister.setOnClickListener(v -> {
                 startActivity(new Intent(this, RegistrationActivity.class));
@@ -112,23 +126,29 @@ public class LoginActivity extends AppCompatActivity {
                 loginWithEmail();
                 return true;
             }
+
             return false;
         });
     }
 
     private void loginWithEmail() {
         if (busy) return;
+
         hideKeyboard();
         etEmail.setError(null);
         etPassword.setError(null);
 
-        String email = AuthInputValidator.normalizeEmail(etEmail.getText().toString());
-        String password = etPassword.getText().toString(); // Password whitespace is significant.
+        String email = AuthInputValidator.normalizeEmail(
+                etEmail.getText().toString());
+
+        String password = etPassword.getText().toString();
+
         if (!AuthInputValidator.isValidEmail(email)) {
             etEmail.setError("Enter a valid email address.");
             etEmail.requestFocus();
             return;
         }
+
         if (password.isEmpty()) {
             etPassword.setError("Enter your password.");
             etPassword.requestFocus();
@@ -136,14 +156,17 @@ public class LoginActivity extends AppCompatActivity {
         }
 
         setBusy(true);
-        auth.signInWithEmailAndPassword(email, password).addOnCompleteListener(this, task -> {
-            if (!task.isSuccessful()) {
-                setBusy(false);
-                showMessage(AuthErrorMessages.signIn(task.getException()));
-                return;
-            }
-            finishSignIn(auth.getCurrentUser());
-        });
+
+        auth.signInWithEmailAndPassword(email, password)
+                .addOnCompleteListener(this, task -> {
+                    if (!task.isSuccessful()) {
+                        setBusy(false);
+                        showMessage(AuthErrorMessages.signIn(task.getException()));
+                        return;
+                    }
+
+                    finishSignIn(auth.getCurrentUser());
+                });
     }
 
     private void finishSignIn(FirebaseUser user) {
@@ -152,6 +175,7 @@ public class LoginActivity extends AppCompatActivity {
             showMessage("Sign-in completed, but the account couldn't be loaded. Try again.");
             return;
         }
+
         AuthProfileSync.ensureProfile(user).addOnCompleteListener(this, task -> {
             if (!task.isSuccessful()) {
                 auth.signOut();
@@ -159,19 +183,27 @@ public class LoginActivity extends AppCompatActivity {
                 showMessage("Couldn't finish sign-in because your profile couldn't sync. Check your connection and retry.");
                 return;
             }
+
             if (!user.isEmailVerified()) {
                 startActivity(new Intent(this, VerifyEmailActivity.class));
                 finish();
                 return;
             }
+
+            FCMTokenManager.syncToken();
+
             goToHome();
         });
     }
 
     private void forgotPassword() {
         if (busy) return;
+
         etEmail.setError(null);
-        String email = AuthInputValidator.normalizeEmail(etEmail.getText().toString());
+
+        String email = AuthInputValidator.normalizeEmail(
+                etEmail.getText().toString());
+
         if (!AuthInputValidator.isValidEmail(email)) {
             etEmail.setError("Enter a valid email address first.");
             etEmail.requestFocus();
@@ -179,8 +211,10 @@ public class LoginActivity extends AppCompatActivity {
         }
 
         setBusy(true);
+
         auth.sendPasswordResetEmail(email).addOnCompleteListener(this, task -> {
             setBusy(false);
+
             if (task.isSuccessful()) {
                 showMessage("If an account uses this email, a reset link will arrive shortly.");
             } else {
@@ -191,11 +225,14 @@ public class LoginActivity extends AppCompatActivity {
 
     private void startGoogleSignIn() {
         if (busy) return;
+
         if (googleSignInClient == null) {
             showMessage("Google sign-in isn't available right now.");
             return;
         }
+
         setBusy(true);
+
         try {
             googleLauncher.launch(googleSignInClient.getSignInIntent());
         } catch (RuntimeException error) {
@@ -206,7 +243,11 @@ public class LoginActivity extends AppCompatActivity {
 
     private void setBusy(boolean value) {
         busy = value;
-        if (pbLoading != null) pbLoading.setVisibility(value ? View.VISIBLE : View.GONE);
+
+        if (pbLoading != null) {
+            pbLoading.setVisibility(value ? View.VISIBLE : View.GONE);
+        }
+
         if (btnGoogle != null) btnGoogle.setEnabled(!value);
         if (btnEmail != null) btnEmail.setEnabled(!value);
         if (btnForgotPassword != null) btnForgotPassword.setEnabled(!value);
@@ -221,15 +262,26 @@ public class LoginActivity extends AppCompatActivity {
 
     private void goToHome() {
         Intent intent = new Intent(this, HomeActivity.class);
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+
+        intent.setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TASK
+        );
+
         startActivity(intent);
         finish();
     }
 
     private void hideKeyboard() {
         View view = getCurrentFocus();
+
         if (view == null) return;
-        InputMethodManager manager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-        if (manager != null) manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
+
+        InputMethodManager manager = (InputMethodManager)
+                getSystemService(INPUT_METHOD_SERVICE);
+
+        if (manager != null) {
+            manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        }
     }
 }

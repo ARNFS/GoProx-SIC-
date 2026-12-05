@@ -1,7 +1,10 @@
+
 package com.example.goprox;
 
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.text.Editable;
 import android.text.TextWatcher;
@@ -12,7 +15,6 @@ import android.widget.AutoCompleteTextView;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
-import androidx.core.content.ContextCompat;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -22,6 +24,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
@@ -36,17 +39,16 @@ import com.google.android.gms.maps.model.LatLng;
 import com.google.android.gms.maps.model.Marker;
 import com.google.android.gms.maps.model.MarkerOptions;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.firebase.Timestamp;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
 import com.google.firebase.firestore.FirebaseFirestore;
-import com.google.firebase.Timestamp;
 
 import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -54,6 +56,8 @@ import java.util.Map;
 import java.util.Set;
 
 public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
+
+    private static final int NOTIFICATION_PERMISSION_REQUEST_CODE = 1001;
 
     private RecyclerView recyclerView;
     private ServiceAdapter serviceAdapter;
@@ -75,14 +79,22 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
     private GoogleMap mMap;
     private FusedLocationProviderClient fusedLocationClient;
+
     private final Map<String, Service> markerServiceMap = new HashMap<>();
     private final Set<String> sponsoredServiceIds = new HashSet<>();
 
     private Set<String> selectedProfessions = new HashSet<>();
-    private int minPrice = -1, maxPrice = -1;
+
+    private int minPrice = -1;
+    private int maxPrice = -1;
+
     private float minRating = 0;
-    private String filterCity = "", filterCountry = "";
+
+    private String filterCity = "";
+    private String filterCountry = "";
+
     private int sortBy = 0;
+
     private boolean isFiltered = false;
     private boolean isLoadingServices;
     private boolean serviceLoadFailed;
@@ -95,15 +107,24 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_home);
 
-        aiFilterList = getIntent().getStringArrayListExtra("profession_filter_list");
+        aiFilterList = getIntent().getStringArrayListExtra(
+                "profession_filter_list"
+        );
+
         loadCityCountryLists();
 
         initViews();
+
+        if (isFinishing()) {
+            return;
+        }
+
         setWelcomeMessage();
         setupRecyclerView();
         setupMap();
 
         firebaseService = new FirebaseService();
+
         loadServicesFromFirebase();
 
         setupAIToggle();
@@ -112,7 +133,64 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         setupBottomNavigation();
         setupItemClickListener();
         setupLongClickListener();
+
         GoProxAnalytics.logHomeOpened(this);
+
+        requestNotificationPermission();
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+
+        if (ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+
+        requestPermissions(
+                new String[]{
+                        android.Manifest.permission.POST_NOTIFICATIONS
+                },
+                NOTIFICATION_PERMISSION_REQUEST_CODE
+        );
+    }
+
+    @Override
+    public void onRequestPermissionsResult(
+            int requestCode,
+            @NonNull String[] permissions,
+            @NonNull int[] grantResults
+    ) {
+        super.onRequestPermissionsResult(
+                requestCode,
+                permissions,
+                grantResults
+        );
+
+        if (requestCode != NOTIFICATION_PERMISSION_REQUEST_CODE) {
+            return;
+        }
+
+        if (grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+
+            Toast.makeText(
+                    this,
+                    "Notifications enabled.",
+                    Toast.LENGTH_SHORT
+            ).show();
+
+        } else {
+            Toast.makeText(
+                    this,
+                    "Notifications are disabled. You may miss incoming calls.",
+                    Toast.LENGTH_LONG
+            ).show();
+        }
     }
 
     @Override
@@ -122,33 +200,69 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void loadActivePromotions() {
-        FirebaseFirestore.getInstance().collection("servicePromotions")
+        FirebaseFirestore.getInstance()
+                .collection("servicePromotions")
                 .whereGreaterThan("expiresAt", Timestamp.now())
                 .get()
                 .addOnSuccessListener(snapshot -> {
-                    sponsoredServiceIds.clear();
-                    for (com.google.firebase.firestore.DocumentSnapshot document : snapshot.getDocuments()) {
-                        sponsoredServiceIds.add(document.getId());
+                    if (isFinishing() || isDestroyed()) {
+                        return;
                     }
+
+                    synchronized (sponsoredServiceIds) {
+                        sponsoredServiceIds.clear();
+
+                        for (com.google.firebase.firestore.DocumentSnapshot document
+                                : snapshot.getDocuments()) {
+                            sponsoredServiceIds.add(document.getId());
+                        }
+                    }
+
                     if (serviceAdapter != null) {
-                        serviceAdapter.setSponsoredServiceIds(sponsoredServiceIds);
+                        serviceAdapter.setSponsoredServiceIds(
+                                new HashSet<>(sponsoredServiceIds)
+                        );
+
                         synchronized (serviceList) {
                             applySorting(serviceList);
-                            serviceAdapter.updateList(new ArrayList<>(serviceList));
+                            serviceAdapter.updateList(
+                                    new ArrayList<>(serviceList)
+                            );
                         }
+
+                        addMarkersToMap();
                     }
                 })
                 .addOnFailureListener(error -> {
-                    sponsoredServiceIds.clear();
-                    if (serviceAdapter != null) serviceAdapter.setSponsoredServiceIds(sponsoredServiceIds);
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+
+                    synchronized (sponsoredServiceIds) {
+                        sponsoredServiceIds.clear();
+                    }
+
+                    if (serviceAdapter != null) {
+                        serviceAdapter.setSponsoredServiceIds(
+                                new HashSet<>()
+                        );
+                    }
                 });
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+
+        if (intent == null) {
+            return;
+        }
+
         setIntent(intent);
-        aiFilterList = intent.getStringArrayListExtra("profession_filter_list");
+
+        aiFilterList = intent.getStringArrayListExtra(
+                "profession_filter_list"
+        );
 
         if (firebaseService != null) {
             loadServicesFromFirebase();
@@ -163,9 +277,12 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     private List<String> readRawFile(int resId) {
         List<String> list = new ArrayList<>();
 
-        try {
-            InputStream is = getResources().openRawResource(resId);
-            BufferedReader reader = new BufferedReader(new InputStreamReader(is));
+        try (InputStream inputStream =
+                     getResources().openRawResource(resId);
+             BufferedReader reader = new BufferedReader(
+                     new InputStreamReader(inputStream)
+             )) {
+
             String line;
 
             while ((line = reader.readLine()) != null) {
@@ -174,8 +291,12 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 }
             }
 
-            reader.close();
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            android.util.Log.e(
+                    "HomeActivity",
+                    "Failed to read raw resource: " + resId,
+                    error
+            );
         }
 
         return list;
@@ -196,7 +317,12 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         pbServicesLoading = findViewById(R.id.pbServicesLoading);
 
         if (recyclerView == null || bottomNavigationView == null) {
-            Toast.makeText(this, "UI initialization error", Toast.LENGTH_SHORT).show();
+            Toast.makeText(
+                    this,
+                    "UI initialization error",
+                    Toast.LENGTH_SHORT
+            ).show();
+
             finish();
         }
     }
@@ -211,8 +337,9 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         try {
-            fusedLocationClient = LocationServices.getFusedLocationProviderClient(this);
-        } catch (Exception e) {
+            fusedLocationClient =
+                    LocationServices.getFusedLocationProviderClient(this);
+        } catch (Exception error) {
             fusedLocationClient = null;
         }
     }
@@ -226,29 +353,68 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         try {
-            if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                    == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (checkSelfPermission(
+                    android.Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED
+                    || checkSelfPermission(
+                    android.Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED) {
+
                 mMap.setMyLocationEnabled(true);
             }
-        } catch (Exception ignored) {
+
+        } catch (SecurityException error) {
+            android.util.Log.w(
+                    "HomeActivity",
+                    "Location permission unavailable.",
+                    error
+            );
         }
 
         if (fusedLocationClient != null) {
             try {
-                if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                        == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                    fusedLocationClient.getLastLocation().addOnSuccessListener(location -> {
-                        if (location != null && mMap != null) {
-                            LatLng currentLatLng =
-                                    new LatLng(location.getLatitude(), location.getLongitude());
+                boolean hasLocationPermission =
+                        checkSelfPermission(
+                                android.Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                                || checkSelfPermission(
+                                android.Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED;
 
-                            mMap.moveCamera(
-                                    CameraUpdateFactory.newLatLngZoom(currentLatLng, 12)
+                if (hasLocationPermission) {
+                    fusedLocationClient.getLastLocation()
+                            .addOnSuccessListener(location -> {
+                                if (location != null && mMap != null
+                                        && !isFinishing() && !isDestroyed()) {
+
+                                    LatLng currentLatLng = new LatLng(
+                                            location.getLatitude(),
+                                            location.getLongitude()
+                                    );
+
+                                    mMap.moveCamera(
+                                            CameraUpdateFactory.newLatLngZoom(
+                                                    currentLatLng,
+                                                    12
+                                            )
+                                    );
+                                }
+                            })
+                            .addOnFailureListener(error ->
+                                    android.util.Log.w(
+                                            "HomeActivity",
+                                            "Could not retrieve last location.",
+                                            error
+                                    )
                             );
-                        }
-                    });
                 }
-            } catch (Exception ignored) {
+
+            } catch (SecurityException error) {
+                android.util.Log.w(
+                        "HomeActivity",
+                        "Location access was denied.",
+                        error
+                );
             }
         }
 
@@ -256,7 +422,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void addMarkersToMap() {
-        if (mMap == null) {
+        if (mMap == null || isFinishing() || isDestroyed()) {
             return;
         }
 
@@ -273,7 +439,13 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     double lat = service.getLatitude();
                     double lng = service.getLongitude();
 
-                    if (lat == 0.0 && lng == 0.0) {
+                    if (!Double.isFinite(lat)
+                            || !Double.isFinite(lng)
+                            || lat < -90
+                            || lat > 90
+                            || lng < -180
+                            || lng > 180
+                            || (lat == 0.0 && lng == 0.0)) {
                         continue;
                     }
 
@@ -290,9 +462,18 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     );
 
                     if (marker != null) {
-                        markerServiceMap.put(marker.getId(), service);
+                        markerServiceMap.put(
+                                marker.getId(),
+                                service
+                        );
                     }
-                } catch (Exception ignored) {
+
+                } catch (Exception error) {
+                    android.util.Log.w(
+                            "HomeActivity",
+                            "Could not create service marker.",
+                            error
+                    );
                 }
             }
         }
@@ -314,13 +495,17 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void openServiceDetail(Service service) {
-        if (service == null) {
+        if (service == null || isFinishing() || isDestroyed()) {
             return;
         }
 
         GoProxAnalytics.logServiceDetailOpened(this);
 
-        Intent intent = new Intent(this, ServiceDetailActivity.class);
+        Intent intent = new Intent(
+                this,
+                ServiceDetailActivity.class
+        );
+
         intent.putExtra("serviceId", service.getId());
         intent.putExtra("name", service.getName());
         intent.putExtra("profession", service.getProfession());
@@ -345,7 +530,9 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
 
-        String userName = user != null && user.getDisplayName() != null
+        String userName = user != null
+                && user.getDisplayName() != null
+                && !user.getDisplayName().trim().isEmpty()
                 ? user.getDisplayName()
                 : "User";
 
@@ -357,7 +544,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
             return;
         }
 
-        recyclerView.setLayoutManager(new LinearLayoutManager(this));
+        recyclerView.setLayoutManager(
+                new LinearLayoutManager(this)
+        );
+
         serviceAdapter = new ServiceAdapter(serviceList);
         recyclerView.setAdapter(serviceAdapter);
     }
@@ -369,63 +559,96 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         isLoadingServices = true;
         serviceLoadFailed = false;
+
         updateEmptyView();
 
-        firebaseService.getAllServicesWithResult(new FirebaseService.ServiceResultCallback() {
-            @Override
-            public void onSuccess(List<Service> services) {
-                runOnUiThread(() -> {
-                    isLoadingServices = false;
-                    serviceLoadFailed = false;
-            synchronized (originalServiceList) {
-                originalServiceList.clear();
+        firebaseService.getAllServicesWithResult(
+                new FirebaseService.ServiceResultCallback() {
 
-                if (services != null) {
-                    originalServiceList.addAll(services);
+                    @Override
+                    public void onSuccess(List<Service> services) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+
+                            isLoadingServices = false;
+                            serviceLoadFailed = false;
+
+                            synchronized (originalServiceList) {
+                                originalServiceList.clear();
+
+                                if (services != null) {
+                                    originalServiceList.addAll(services);
+                                }
+                            }
+
+                            refreshDisplayedServices();
+                        });
+                    }
+
+                    @Override
+                    public void onFailure(Exception error) {
+                        runOnUiThread(() -> {
+                            if (isFinishing() || isDestroyed()) {
+                                return;
+                            }
+
+                            isLoadingServices = false;
+                            serviceLoadFailed = true;
+
+                            android.util.Log.e(
+                                    "HomeActivity",
+                                    "Failed to load services.",
+                                    error
+                            );
+
+                            updateEmptyView();
+                        });
+                    }
                 }
-            }
-
-            if (aiFilterList != null && !aiFilterList.isEmpty()) {
-                applyAiFilter();
-            } else if (isFiltered) {
-                applyManualFilter();
-            } else {
-                synchronized (serviceList) {
-                    serviceList.clear();
-                    serviceList.addAll(originalServiceList);
-                    applySorting(serviceList);
-                }
-
-                if (serviceAdapter != null) {
-                    serviceAdapter.updateList(new ArrayList<>(serviceList));
-                }
-            }
-
-            updateEmptyView();
-            addMarkersToMap();
-                });
-            }
-
-            @Override
-            public void onFailure(Exception error) {
-                runOnUiThread(() -> {
-                    isLoadingServices = false;
-                    serviceLoadFailed = true;
-                    updateEmptyView();
-                });
-            }
-        });
+        );
     }
 
-    private void applyAiFilter() {
-        if (aiFilterList == null) {
-            return;
+    private void refreshDisplayedServices() {
+        List<Service> filtered = getBaseFilteredServices();
+
+        String query = etSearch != null
+                ? etSearch.getText().toString().trim()
+                : "";
+
+        if (!query.isEmpty()) {
+            filtered = ServiceSearchFilter.filter(filtered, query);
         }
 
-        List<Service> filtered = new ArrayList<>();
+        applySorting(filtered);
+
+        synchronized (serviceList) {
+            serviceList.clear();
+            serviceList.addAll(filtered);
+        }
+
+        if (serviceAdapter != null) {
+            serviceAdapter.updateList(
+                    new ArrayList<>(filtered)
+            );
+        }
+
+        updateEmptyView();
+        addMarkersToMap();
+    }
+
+    private List<Service> getBaseFilteredServices() {
+        List<Service> source;
 
         synchronized (originalServiceList) {
-            for (Service service : originalServiceList) {
+            source = new ArrayList<>(originalServiceList);
+        }
+
+        if (aiFilterList != null && !aiFilterList.isEmpty()) {
+            List<Service> filtered = new ArrayList<>();
+
+            for (Service service : source) {
                 if (service == null) {
                     continue;
                 }
@@ -438,12 +661,15 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                         ? service.getDescription().toLowerCase()
                         : "";
 
-                StringBuilder allText = new StringBuilder(profession + " " + description);
+                StringBuilder allText = new StringBuilder(
+                        profession + " " + description
+                );
 
                 if (service.getTags() != null) {
                     for (String tag : service.getTags()) {
                         if (tag != null) {
-                            allText.append(" ").append(tag.toLowerCase());
+                            allText.append(" ")
+                                    .append(tag.toLowerCase());
                         }
                     }
                 }
@@ -456,34 +682,20 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     String term = filterTerm.trim().toLowerCase();
 
                     if (!term.isEmpty()
-                            && (profession.contains(term)
-                            || allText.toString().contains(term))) {
+                            && allText.toString().contains(term)) {
                         filtered.add(service);
                         break;
                     }
                 }
             }
+
+            source = filtered;
         }
 
-        applySorting(filtered);
+        if (isFiltered) {
+            List<Service> filtered = new ArrayList<>();
 
-        synchronized (serviceList) {
-            serviceList.clear();
-            serviceList.addAll(filtered);
-        }
-
-        if (serviceAdapter != null) {
-            serviceAdapter.updateList(new ArrayList<>(serviceList));
-        }
-
-        updateEmptyView();
-    }
-
-    private void applyManualFilter() {
-        List<Service> filtered = new ArrayList<>();
-
-        synchronized (originalServiceList) {
-            for (Service service : originalServiceList) {
+            for (Service service : source) {
                 if (service == null) {
                     continue;
                 }
@@ -498,19 +710,18 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     }
                 }
 
-                if (minPrice >= 0 || maxPrice >= 0) {
-                    double price = extractPrice(service);
+                double price = extractPrice(service);
 
-                    if (minPrice >= 0 && price < minPrice) {
-                        continue;
-                    }
-
-                    if (maxPrice >= 0 && price > maxPrice) {
-                        continue;
-                    }
+                if (minPrice >= 0 && price < minPrice) {
+                    continue;
                 }
 
-                if (minRating > 0 && service.getRating() < minRating) {
+                if (maxPrice >= 0 && price > maxPrice) {
+                    continue;
+                }
+
+                if (minRating > 0
+                        && service.getRating() < minRating) {
                     continue;
                 }
 
@@ -536,20 +747,19 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
                 filtered.add(service);
             }
+
+            source = filtered;
         }
 
-        applySorting(filtered);
+        return source;
+    }
 
-        synchronized (serviceList) {
-            serviceList.clear();
-            serviceList.addAll(filtered);
-        }
+    private void applyAiFilter() {
+        refreshDisplayedServices();
+    }
 
-        if (serviceAdapter != null) {
-            serviceAdapter.updateList(new ArrayList<>(serviceList));
-        }
-
-        updateEmptyView();
+    private void applyManualFilter() {
+        refreshDisplayedServices();
     }
 
     private void applySorting(List<Service> list) {
@@ -559,14 +769,16 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         switch (sortBy) {
             case 0:
-                Collections.sort(list, (a, b) ->
-                        compareDefaultMarketplaceOrder(a, b)
+                Collections.sort(
+                        list,
+                        this::compareDefaultMarketplaceOrder
                 );
                 break;
 
             case 1:
-                Collections.sort(list, (a, b) ->
-                        Float.compare(
+                Collections.sort(
+                        list,
+                        (a, b) -> Float.compare(
                                 b != null ? b.getRating() : 0,
                                 a != null ? a.getRating() : 0
                         )
@@ -574,8 +786,9 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 break;
 
             case 2:
-                Collections.sort(list, (a, b) ->
-                        Float.compare(
+                Collections.sort(
+                        list,
+                        (a, b) -> Float.compare(
                                 a != null ? a.getRating() : 0,
                                 b != null ? b.getRating() : 0
                         )
@@ -583,12 +796,20 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 break;
 
             case 3:
-                list.sort(Comparator.comparingDouble(this::extractPrice));
+                list.sort((a, b) ->
+                        Double.compare(
+                                extractPrice(a),
+                                extractPrice(b)
+                        )
+                );
                 break;
 
             case 4:
                 list.sort((a, b) ->
-                        Double.compare(extractPrice(b), extractPrice(a))
+                        Double.compare(
+                                extractPrice(b),
+                                extractPrice(a)
+                        )
                 );
                 break;
 
@@ -596,7 +817,9 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 list.sort((a, b) ->
                         safeString(a != null ? a.getName() : "")
                                 .compareToIgnoreCase(
-                                        safeString(b != null ? b.getName() : "")
+                                        safeString(
+                                                b != null ? b.getName() : ""
+                                        )
                                 )
                 );
                 break;
@@ -605,28 +828,42 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 list.sort((a, b) ->
                         safeString(b != null ? b.getName() : "")
                                 .compareToIgnoreCase(
-                                        safeString(a != null ? a.getName() : "")
+                                        safeString(
+                                                a != null ? a.getName() : ""
+                                        )
                                 )
                 );
                 break;
         }
     }
 
-    private int compareDefaultMarketplaceOrder(Service left, Service right) {
-        boolean leftSponsored = left != null && left.getId() != null
-                && sponsoredServiceIds.contains(left.getId());
-        boolean rightSponsored = right != null && right.getId() != null
-                && sponsoredServiceIds.contains(right.getId());
-        if (leftSponsored != rightSponsored) return leftSponsored ? -1 : 1;
+    private int compareDefaultMarketplaceOrder(
+            Service left,
+            Service right
+    ) {
+        boolean leftSponsored;
+        boolean rightSponsored;
+
+        synchronized (sponsoredServiceIds) {
+            leftSponsored = left != null
+                    && left.getId() != null
+                    && sponsoredServiceIds.contains(left.getId());
+
+            rightSponsored = right != null
+                    && right.getId() != null
+                    && sponsoredServiceIds.contains(right.getId());
+        }
+
+        if (leftSponsored != rightSponsored) {
+            return leftSponsored ? -1 : 1;
+        }
+
         return Float.compare(
                 right != null ? right.getRating() : 0,
                 left != null ? left.getRating() : 0
         );
     }
 
-    /**
-     * Reads decimal prices correctly, including legacy values such as "$12.50".
-     */
     private double extractPrice(Service service) {
         if (service == null || service.getPrice() == null) {
             return 0.0;
@@ -642,7 +879,14 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         try {
-            return Math.max(0.0, Double.parseDouble(normalized));
+            double price = Double.parseDouble(normalized);
+
+            if (!Double.isFinite(price)) {
+                return 0.0;
+            }
+
+            return Math.max(0.0, price);
+
         } catch (NumberFormatException ignored) {
             return 0.0;
         }
@@ -658,58 +902,104 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         if (pbServicesLoading != null) {
-            pbServicesLoading.setVisibility(isLoadingServices ? View.VISIBLE : View.GONE);
+            pbServicesLoading.setVisibility(
+                    isLoadingServices ? View.VISIBLE : View.GONE
+            );
         }
 
         if (isLoadingServices) {
             recyclerView.setVisibility(View.GONE);
             llNotFound.setVisibility(View.VISIBLE);
-            if (tvEmptyTitle != null) tvEmptyTitle.setVisibility(View.GONE);
-            if (tvEmptyMessage != null) tvEmptyMessage.setVisibility(View.GONE);
-            if (ivEmptyState != null) ivEmptyState.setVisibility(View.GONE);
-            if (btnEmptyAction != null) btnEmptyAction.setVisibility(View.GONE);
+
+            if (tvEmptyTitle != null) {
+                tvEmptyTitle.setVisibility(View.GONE);
+            }
+
+            if (tvEmptyMessage != null) {
+                tvEmptyMessage.setVisibility(View.GONE);
+            }
+
+            if (ivEmptyState != null) {
+                ivEmptyState.setVisibility(View.GONE);
+            }
+
+            if (btnEmptyAction != null) {
+                btnEmptyAction.setVisibility(View.GONE);
+            }
+
             return;
         }
 
         if (serviceList.isEmpty()) {
             recyclerView.setVisibility(View.GONE);
             llNotFound.setVisibility(View.VISIBLE);
-            if (ivEmptyState != null) ivEmptyState.setVisibility(View.VISIBLE);
-            boolean hasFilters = (etSearch != null && !etSearch.getText().toString().trim().isEmpty())
-                    || isFiltered || (aiFilterList != null && !aiFilterList.isEmpty());
-            boolean noListings = originalServiceList.isEmpty() && !serviceLoadFailed && !hasFilters;
+
+            if (ivEmptyState != null) {
+                ivEmptyState.setVisibility(View.VISIBLE);
+            }
+
+            boolean hasFilters =
+                    (etSearch != null
+                            && !etSearch.getText().toString().trim().isEmpty())
+                            || isFiltered
+                            || (aiFilterList != null
+                            && !aiFilterList.isEmpty());
+
+            boolean noListings =
+                    originalServiceList.isEmpty()
+                            && !serviceLoadFailed
+                            && !hasFilters;
 
             if (tvEmptyTitle != null) {
                 tvEmptyTitle.setVisibility(View.VISIBLE);
-                tvEmptyTitle.setText(serviceLoadFailed
-                        ? "Couldn't load services"
-                        : noListings ? "Your next great find starts here"
-                        : "No matching services yet");
+
+                tvEmptyTitle.setText(
+                        serviceLoadFailed
+                                ? "Couldn't load services"
+                                : noListings
+                                  ? "Your next great find starts here"
+                                  : "No matching services yet"
+                );
             }
+
             if (tvEmptyMessage != null) {
                 tvEmptyMessage.setVisibility(View.VISIBLE);
-                tvEmptyMessage.setText(serviceLoadFailed
-                        ? "Check your connection and try again."
-                        : noListings
-                        ? "No providers have listed a service here yet. You can be the first to offer one."
-                        : "Try a different search or clear your filters to see more providers.");
+
+                tvEmptyMessage.setText(
+                        serviceLoadFailed
+                                ? "Check your connection and try again."
+                                : noListings
+                                  ? "No providers have listed a service here yet. You can be the first to offer one."
+                                  : "Try a different search or clear your filters to see more providers."
+                );
             }
+
             if (btnEmptyAction != null) {
                 btnEmptyAction.setVisibility(View.VISIBLE);
-                btnEmptyAction.setText(serviceLoadFailed
-                        ? "Try again"
-                        : noListings ? "Offer a service"
-                        : hasFilters ? "Clear search and filters" : "Offer a service");
+
+                btnEmptyAction.setText(
+                        serviceLoadFailed
+                                ? "Try again"
+                                : noListings
+                                  ? "Offer a service"
+                                  : "Clear search and filters"
+                );
+
                 btnEmptyAction.setOnClickListener(v -> {
                     if (serviceLoadFailed) {
                         loadServicesFromFirebase();
+
                     } else if (noListings) {
-                        startActivity(new Intent(this, AddPostActivity.class));
+                        startActivity(
+                                new Intent(this, AddPostActivity.class)
+                        );
+
                     } else if (hasFilters) {
                         clearSearchAndFilters();
                     }
                 });
             }
+
         } else {
             recyclerView.setVisibility(View.VISIBLE);
             llNotFound.setVisibility(View.GONE);
@@ -717,71 +1007,98 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void clearSearchAndFilters() {
-        if (etSearch != null) etSearch.setText("");
+        if (etSearch != null) {
+            etSearch.setText("");
+        }
+
         aiFilterList = null;
+
         selectedProfessions.clear();
+
         minPrice = -1;
         maxPrice = -1;
+
         minRating = 0;
+
         filterCity = "";
         filterCountry = "";
+
         sortBy = 0;
         isFiltered = false;
 
-        synchronized (serviceList) {
-            serviceList.clear();
-            serviceList.addAll(originalServiceList);
-            applySorting(serviceList);
-        }
-        if (serviceAdapter != null) serviceAdapter.updateList(new ArrayList<>(serviceList));
-        updateEmptyView();
-        addMarkersToMap();
+        refreshDisplayedServices();
     }
 
     private void setupAIToggle() {
         if (ivAIToggle != null) {
             ivAIToggle.setOnClickListener(v ->
-                    startActivity(new Intent(this, AIDialogActivity.class))
+                    startActivity(
+                            new Intent(this, AIDialogActivity.class)
+                    )
             );
         }
     }
 
     private void setupFilterButton() {
         if (ivFilter != null) {
-            ivFilter.setOnClickListener(v -> showFilterDialog());
+            ivFilter.setOnClickListener(v ->
+                    showFilterDialog()
+            );
         }
     }
 
     private void showFilterDialog() {
-        AlertDialog.Builder builder = new AlertDialog.Builder(this);
+        AlertDialog.Builder builder =
+                new AlertDialog.Builder(this);
 
         View view = LayoutInflater.from(this)
                 .inflate(R.layout.dialog_filter, null);
 
         builder.setView(view);
 
-        LinearLayout llProfessions = view.findViewById(R.id.llProfessions);
-        EditText etMinPrice = view.findViewById(R.id.etMinPrice);
-        EditText etMaxPrice = view.findViewById(R.id.etMaxPrice);
-        RatingBar ratingBarFilter = view.findViewById(R.id.ratingBarFilter);
-        Spinner spinnerSortBy = view.findViewById(R.id.spinnerSortBy);
-        AutoCompleteTextView etCity = view.findViewById(R.id.etCity);
-        AutoCompleteTextView etCountry = view.findViewById(R.id.etCountry);
-        Button btnApply = view.findViewById(R.id.btnApplyFilter);
-        Button btnReset = view.findViewById(R.id.btnResetFilter);
+        LinearLayout llProfessions =
+                view.findViewById(R.id.llProfessions);
 
-        ArrayAdapter<String> cityAdapter = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_dropdown_item_1line,
-                cityList
-        );
+        EditText etMinPrice =
+                view.findViewById(R.id.etMinPrice);
+
+        EditText etMaxPrice =
+                view.findViewById(R.id.etMaxPrice);
+
+        RatingBar ratingBarFilter =
+                view.findViewById(R.id.ratingBarFilter);
+
+        Spinner spinnerSortBy =
+                view.findViewById(R.id.spinnerSortBy);
+
+        AutoCompleteTextView etCity =
+                view.findViewById(R.id.etCity);
+
+        AutoCompleteTextView etCountry =
+                view.findViewById(R.id.etCountry);
+
+        Button btnApply =
+                view.findViewById(R.id.btnApplyFilter);
+
+        Button btnReset =
+                view.findViewById(R.id.btnResetFilter);
+
+        ArrayAdapter<String> cityAdapter =
+                new ArrayAdapter<>(
+                        this,
+                        android.R.layout.simple_dropdown_item_1line,
+                        cityList
+                );
+
         etCity.setAdapter(cityAdapter);
 
-        ArrayAdapter<String> countryAdapter = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_dropdown_item_1line,
-                countryList
-        );
+        ArrayAdapter<String> countryAdapter =
+                new ArrayAdapter<>(
+                        this,
+                        android.R.layout.simple_dropdown_item_1line,
+                        countryList
+                );
+
         etCountry.setAdapter(countryAdapter);
 
         String[] sortOptions = {
@@ -794,11 +1111,12 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 "Name (Z-A)"
         };
 
-        ArrayAdapter<String> sortAdapter = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_spinner_item,
-                sortOptions
-        );
+        ArrayAdapter<String> sortAdapter =
+                new ArrayAdapter<>(
+                        this,
+                        android.R.layout.simple_spinner_item,
+                        sortOptions
+                );
 
         sortAdapter.setDropDownViewResource(
                 android.R.layout.simple_spinner_dropdown_item
@@ -816,6 +1134,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         ratingBarFilter.setRating(minRating);
+
         etCity.setText(filterCity);
         etCountry.setText(filterCountry);
 
@@ -823,83 +1142,107 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         Set<String> uniqueProfessions = new HashSet<>();
 
-        for (Service service : originalServiceList) {
-            if (service != null && service.getProfession() != null) {
-                uniqueProfessions.add(service.getProfession());
+        synchronized (originalServiceList) {
+            for (Service service : originalServiceList) {
+                if (service != null
+                        && service.getProfession() != null
+                        && !service.getProfession().trim().isEmpty()) {
+
+                    uniqueProfessions.add(service.getProfession());
+                }
             }
         }
 
-        for (String profession : uniqueProfessions) {
+        List<String> sortedProfessions =
+                new ArrayList<>(uniqueProfessions);
+
+        Collections.sort(
+                sortedProfessions,
+                String.CASE_INSENSITIVE_ORDER
+        );
+
+        for (String profession : sortedProfessions) {
             CheckBox checkBox = new CheckBox(this);
+
             checkBox.setText(profession);
-            checkBox.setChecked(selectedProfessions.contains(profession));
+            checkBox.setChecked(
+                    selectedProfessions.contains(profession)
+            );
+
             llProfessions.addView(checkBox);
         }
 
         AlertDialog dialog = builder.create();
 
         btnApply.setOnClickListener(v -> {
-            selectedProfessions.clear();
+            Set<String> newSelectedProfessions =
+                    new HashSet<>();
 
-            for (int i = 0; i < llProfessions.getChildCount(); i++) {
+            for (int i = 0;
+                 i < llProfessions.getChildCount();
+                 i++) {
+
                 View child = llProfessions.getChildAt(i);
 
                 if (child instanceof CheckBox) {
                     CheckBox checkBox = (CheckBox) child;
 
                     if (checkBox.isChecked()) {
-                        selectedProfessions.add(
+                        newSelectedProfessions.add(
                                 checkBox.getText().toString()
                         );
                     }
                 }
             }
 
-            try {
-                minPrice = etMinPrice.getText().toString().trim().isEmpty()
-                        ? -1
-                        : Integer.parseInt(etMinPrice.getText().toString().trim());
-            } catch (Exception ignored) {
-                minPrice = -1;
+            int newMinPrice = parseFilterPrice(
+                    etMinPrice.getText().toString()
+            );
+
+            int newMaxPrice = parseFilterPrice(
+                    etMaxPrice.getText().toString()
+            );
+
+            if (newMinPrice >= 0
+                    && newMaxPrice >= 0
+                    && newMinPrice > newMaxPrice) {
+
+                Toast.makeText(
+                        this,
+                        "Minimum price cannot exceed maximum price.",
+                        Toast.LENGTH_SHORT
+                ).show();
+
+                return;
             }
 
-            try {
-                maxPrice = etMaxPrice.getText().toString().trim().isEmpty()
-                        ? -1
-                        : Integer.parseInt(etMaxPrice.getText().toString().trim());
-            } catch (Exception ignored) {
-                maxPrice = -1;
-            }
+            selectedProfessions.clear();
+            selectedProfessions.addAll(newSelectedProfessions);
+
+            minPrice = newMinPrice;
+            maxPrice = newMaxPrice;
 
             minRating = ratingBarFilter.getRating();
-            sortBy = Math.max(0, spinnerSortBy.getSelectedItemPosition());
+
+            sortBy = Math.max(
+                    0,
+                    spinnerSortBy.getSelectedItemPosition()
+            );
+
             filterCity = etCity.getText().toString().trim();
             filterCountry = etCountry.getText().toString().trim();
 
-            isFiltered = !selectedProfessions.isEmpty()
-                    || minPrice >= 0
-                    || maxPrice >= 0
-                    || minRating > 0
-                    || !filterCity.isEmpty()
-                    || !filterCountry.isEmpty()
-                    || sortBy != 0;
+            isFiltered =
+                    !selectedProfessions.isEmpty()
+                            || minPrice >= 0
+                            || maxPrice >= 0
+                            || minRating > 0
+                            || !filterCity.isEmpty()
+                            || !filterCountry.isEmpty()
+                            || sortBy != 0;
 
-            if (isFiltered) {
-                applyManualFilter();
-            } else {
-                synchronized (serviceList) {
-                    serviceList.clear();
-                    serviceList.addAll(originalServiceList);
-                    applySorting(serviceList);
-                }
+            refreshDisplayedServices();
 
-                if (serviceAdapter != null) {
-                    serviceAdapter.updateList(new ArrayList<>(serviceList));
-                }
-            }
-
-            updateEmptyView();
-            addMarkersToMap();
             dialog.dismiss();
         });
 
@@ -908,20 +1251,29 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
             minPrice = -1;
             maxPrice = -1;
+
             minRating = 0;
+
             filterCity = "";
             filterCountry = "";
+
             sortBy = 0;
             isFiltered = false;
 
             etMinPrice.setText("");
             etMaxPrice.setText("");
+
             ratingBarFilter.setRating(0);
+
             etCity.setText("");
             etCountry.setText("");
+
             spinnerSortBy.setSelection(0);
 
-            for (int i = 0; i < llProfessions.getChildCount(); i++) {
+            for (int i = 0;
+                 i < llProfessions.getChildCount();
+                 i++) {
+
                 View child = llProfessions.getChildAt(i);
 
                 if (child instanceof CheckBox) {
@@ -929,26 +1281,35 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 }
             }
 
-            synchronized (serviceList) {
-                serviceList.clear();
-                serviceList.addAll(originalServiceList);
-                applySorting(serviceList);
-            }
-
-            if (serviceAdapter != null) {
-                serviceAdapter.updateList(new ArrayList<>(serviceList));
-            }
-
-            updateEmptyView();
-            addMarkersToMap();
+            refreshDisplayedServices();
         });
 
         dialog.show();
 
         if (dialog.getWindow() != null) {
             dialog.getWindow().setSoftInputMode(
-                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    android.view.WindowManager.LayoutParams
+                            .SOFT_INPUT_ADJUST_RESIZE
             );
+        }
+    }
+
+    private int parseFilterPrice(String value) {
+        if (value == null || value.trim().isEmpty()) {
+            return -1;
+        }
+
+        try {
+            int parsed = Integer.parseInt(value.trim());
+
+            if (parsed < 0) {
+                return -1;
+            }
+
+            return parsed;
+
+        } catch (NumberFormatException error) {
+            return -1;
         }
     }
 
@@ -974,7 +1335,9 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     int before,
                     int count
             ) {
-                filterServices(s != null ? s.toString() : "");
+                filterServices(
+                        s != null ? s.toString() : ""
+                );
             }
 
             @Override
@@ -988,19 +1351,25 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
             return;
         }
 
-        List<Service> source;
-        synchronized (originalServiceList) {
-            source = new ArrayList<>(originalServiceList);
+        List<Service> filtered = getBaseFilteredServices();
+
+        if (query != null && !query.trim().isEmpty()) {
+            filtered = ServiceSearchFilter.filter(
+                    filtered,
+                    query
+            );
         }
-        List<Service> filtered = ServiceSearchFilter.filter(source, query);
 
         applySorting(filtered);
-        serviceAdapter.updateList(filtered);
 
         synchronized (serviceList) {
             serviceList.clear();
             serviceList.addAll(filtered);
         }
+
+        serviceAdapter.updateList(
+                new ArrayList<>(filtered)
+        );
 
         updateEmptyView();
         addMarkersToMap();
@@ -1019,24 +1388,32 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
             }
 
             if (id == R.id.nav_chats) {
-                startActivity(new Intent(this, ChatListActivity.class));
+                startActivity(
+                        new Intent(this, ChatListActivity.class)
+                );
                 return true;
             }
 
             if (id == R.id.nav_add) {
-                startActivity(new Intent(this, AddPostActivity.class));
+                startActivity(
+                        new Intent(this, AddPostActivity.class)
+                );
                 return true;
             }
 
             if (id == R.id.nav_profile) {
-                startActivity(new Intent(this, ProfileActivity.class));
+                startActivity(
+                        new Intent(this, ProfileActivity.class)
+                );
                 return true;
             }
 
             return false;
         });
 
-        bottomNavigationView.setSelectedItemId(R.id.nav_home);
+        bottomNavigationView.setSelectedItemId(
+                R.id.nav_home
+        );
     }
 
     private void setupItemClickListener() {
@@ -1046,7 +1423,8 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         serviceAdapter.setOnItemClickListener(position -> {
             synchronized (serviceList) {
-                if (position < 0 || position >= serviceList.size()) {
+                if (position < 0
+                        || position >= serviceList.size()) {
                     return;
                 }
 
@@ -1064,15 +1442,17 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
             return;
         }
 
-        FirebaseUser currentUser = FirebaseAuth.getInstance().getCurrentUser();
-
-        String currentUserId = currentUser != null
-                ? currentUser.getUid()
-                : null;
-
         serviceAdapter.setOnItemLongClickListener(position -> {
+            FirebaseUser currentUser =
+                    FirebaseAuth.getInstance().getCurrentUser();
+
+            String currentUserId = currentUser != null
+                    ? currentUser.getUid()
+                    : null;
+
             synchronized (serviceList) {
-                if (position < 0 || position >= serviceList.size()) {
+                if (position < 0
+                        || position >= serviceList.size()) {
                     return;
                 }
 
@@ -1097,8 +1477,14 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         });
     }
 
-    private void showRenameDeleteDialog(Service service, int position) {
-        String[] options = {"Edit", "Delete"};
+    private void showRenameDeleteDialog(
+            Service service,
+            int position
+    ) {
+        String[] options = {
+                "Edit",
+                "Delete"
+        };
 
         new AlertDialog.Builder(this)
                 .setTitle(service.getName())
@@ -1120,6 +1506,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                         intent.putExtra("imageUrl", service.getImageUrl());
 
                         startActivity(intent);
+
                     } else if (which == 1) {
                         showDeleteConfirmation(service, position);
                     }
@@ -1127,8 +1514,12 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 .show();
     }
 
-    private void showRenameDialog(Service service, int position) {
+    private void showRenameDialog(
+            Service service,
+            int position
+    ) {
         EditText input = new EditText(this);
+
         input.setText(service.getName());
         input.setPadding(32, 16, 32, 16);
 
@@ -1136,7 +1527,9 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 .setTitle("Rename Service")
                 .setView(input)
                 .setPositiveButton("Save", (dialog, which) -> {
-                    String newName = input.getText().toString().trim();
+                    String newName = input.getText()
+                            .toString()
+                            .trim();
 
                     if (newName.isEmpty()) {
                         Toast.makeText(
@@ -1144,6 +1537,18 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                                 "Name cannot be empty",
                                 Toast.LENGTH_SHORT
                         ).show();
+
+                        return;
+                    }
+
+                    if (service.getId() == null
+                            || service.getId().trim().isEmpty()) {
+                        Toast.makeText(
+                                this,
+                                "Invalid service ID.",
+                                Toast.LENGTH_SHORT
+                        ).show();
+
                         return;
                     }
 
@@ -1154,9 +1559,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                             .addOnSuccessListener(unused -> {
                                 service.setName(newName);
 
-                                if (serviceAdapter != null) {
-                                    serviceAdapter.notifyItemChanged(position);
-                                }
+                                refreshDisplayedServices();
 
                                 Toast.makeText(
                                         this,
@@ -1167,7 +1570,8 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                             .addOnFailureListener(error ->
                                     Toast.makeText(
                                             this,
-                                            "Rename failed: " + error.getMessage(),
+                                            "Rename failed: "
+                                                    + error.getMessage(),
                                             Toast.LENGTH_LONG
                                     ).show()
                             );
@@ -1176,7 +1580,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 .show();
     }
 
-    private void showDeleteConfirmation(Service service, int position) {
+    private void showDeleteConfirmation(
+            Service service,
+            int position
+    ) {
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Delete Service")
                 .setMessage(
@@ -1190,25 +1597,33 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                         return;
                     }
 
+                    if (service.getId() == null
+                            || service.getId().trim().isEmpty()) {
+                        Toast.makeText(
+                                this,
+                                "Invalid service ID.",
+                                Toast.LENGTH_SHORT
+                        ).show();
+
+                        return;
+                    }
+
                     firebaseService.deleteService(
                             service.getId(),
                             new FirebaseService.OnDeleteListener() {
+
                                 @Override
                                 public void onSuccess() {
                                     runOnUiThread(() -> {
                                         synchronized (serviceList) {
                                             serviceList.remove(service);
+                                        }
+
+                                        synchronized (originalServiceList) {
                                             originalServiceList.remove(service);
                                         }
 
-                                        if (serviceAdapter != null) {
-                                            serviceAdapter.updateList(
-                                                    new ArrayList<>(serviceList)
-                                            );
-                                        }
-
-                                        updateEmptyView();
-                                        addMarkersToMap();
+                                        refreshDisplayedServices();
 
                                         Toast.makeText(
                                                 HomeActivity.this,
@@ -1220,13 +1635,17 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
                                 @Override
                                 public void onFailure(String error) {
-                                    runOnUiThread(() ->
-                                            Toast.makeText(
-                                                    HomeActivity.this,
-                                                    "Delete failed: " + error,
-                                                    Toast.LENGTH_LONG
-                                            ).show()
-                                    );
+                                    runOnUiThread(() -> {
+                                        if (isFinishing() || isDestroyed()) {
+                                            return;
+                                        }
+
+                                        Toast.makeText(
+                                                HomeActivity.this,
+                                                "Delete failed: " + error,
+                                                Toast.LENGTH_LONG
+                                        ).show();
+                                    });
                                 }
                             }
                     );
@@ -1244,7 +1663,13 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
             dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                     .setTextColor(orangeColor);
-        } catch (Exception ignored) {
+
+        } catch (Exception error) {
+            android.util.Log.w(
+                    "HomeActivity",
+                    "Could not style delete button.",
+                    error
+            );
         }
     }
 
