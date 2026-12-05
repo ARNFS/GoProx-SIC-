@@ -105,6 +105,11 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        if (!requireAuthenticatedSession()) {
+            return;
+        }
+
         setContentView(R.layout.activity_home);
 
         aiFilterList = getIntent().getStringArrayListExtra(
@@ -196,6 +201,11 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     @Override
     protected void onResume() {
         super.onResume();
+
+        if (isFinishing() || isDestroyed()) {
+            return;
+        }
+
         loadActivePromotions();
     }
 

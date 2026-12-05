@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.content.Intent;
@@ -60,30 +61,38 @@ public class RegistrationActivity extends AppCompatActivity {
         }
 
         auth = FirebaseAuth.getInstance();
+
         googleLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(), result -> {
                     if (result.getResultCode() != RESULT_OK || result.getData() == null) {
                         setBusy(false);
-                        return; // User cancelled Google sign-in.
+                        return;
                     }
+
                     try {
                         GoogleSignInAccount account = GoogleSignIn
                                 .getSignedInAccountFromIntent(result.getData())
                                 .getResult(ApiException.class);
+
                         if (account == null || account.getIdToken() == null) {
                             setBusy(false);
                             showMessage("Google couldn't verify this sign-in. Try again.");
                             return;
                         }
-                        AuthCredential credential = GoogleAuthProvider.getCredential(account.getIdToken(), null);
+
+                        AuthCredential credential = GoogleAuthProvider.getCredential(
+                                account.getIdToken(), null);
+
                         auth.signInWithCredential(credential).addOnCompleteListener(this, task -> {
                             if (!task.isSuccessful()) {
                                 setBusy(false);
                                 showMessage(AuthErrorMessages.signIn(task.getException()));
                                 return;
                             }
+
                             saveProfileAndContinue(auth.getCurrentUser());
                         });
+
                     } catch (ApiException error) {
                         setBusy(false);
                         showMessage("Google sign-in was cancelled or couldn't be completed.");
@@ -91,20 +100,25 @@ public class RegistrationActivity extends AppCompatActivity {
                 });
 
         try {
-            GoogleSignInOptions options = new GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+            GoogleSignInOptions options = new GoogleSignInOptions.Builder(
+                    GoogleSignInOptions.DEFAULT_SIGN_IN)
                     .requestIdToken(getString(R.string.default_web_client_id))
                     .requestEmail()
                     .build();
+
             googleSignInClient = GoogleSignIn.getClient(this, options);
+
         } catch (RuntimeException error) {
             googleSignInClient = null;
         }
 
         btnGoogle.setOnClickListener(v -> startGoogleSignIn());
+
         btnEmail.setOnClickListener(v -> {
             hideKeyboard();
             registerWithEmail();
         });
+
         etConfirmPassword.setOnEditorActionListener((view, actionId, event) -> {
             if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO
                     || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
@@ -114,16 +128,22 @@ public class RegistrationActivity extends AppCompatActivity {
             }
             return false;
         });
-        if (tvGoToLogin != null) tvGoToLogin.setOnClickListener(v -> goToLogin());
+
+        if (tvGoToLogin != null) {
+            tvGoToLogin.setOnClickListener(v -> goToLogin());
+        }
     }
 
     private void registerWithEmail() {
         if (busy) return;
+
         etEmail.setError(null);
         etPassword.setError(null);
         etConfirmPassword.setError(null);
 
-        String email = AuthInputValidator.normalizeEmail(etEmail.getText().toString());
+        String email = AuthInputValidator.normalizeEmail(
+                etEmail.getText().toString());
+
         String password = etPassword.getText().toString();
         String confirmation = etConfirmPassword.getText().toString();
 
@@ -132,11 +152,13 @@ public class RegistrationActivity extends AppCompatActivity {
             etEmail.requestFocus();
             return;
         }
+
         if (!AuthInputValidator.isValidPassword(password)) {
             etPassword.setError("Use at least 6 characters.");
             etPassword.requestFocus();
             return;
         }
+
         if (!AuthInputValidator.passwordsMatch(password, confirmation)) {
             etConfirmPassword.setError("Passwords don't match.");
             etConfirmPassword.requestFocus();
@@ -144,30 +166,36 @@ public class RegistrationActivity extends AppCompatActivity {
         }
 
         setBusy(true);
-        auth.createUserWithEmailAndPassword(email, password).addOnCompleteListener(this, task -> {
-            if (!task.isSuccessful()) {
-                setBusy(false);
-                showMessage(AuthErrorMessages.registration(task.getException()));
-                return;
-            }
-            FirebaseUser user = auth.getCurrentUser();
-            if (user == null) {
-                setBusy(false);
-                showMessage("Account was created, but couldn't be loaded. Sign in to continue.");
-                auth.signOut();
-                return;
-            }
 
-            AuthProfileSync.ensureProfile(user).addOnCompleteListener(this, profileTask -> {
-                if (!profileTask.isSuccessful()) {
-                    auth.signOut();
-                    setBusy(false);
-                    showMessage("Account created, but profile setup failed. Sign in again to retry it.");
-                    return;
-                }
-                sendVerificationEmail(user);
-            });
-        });
+        auth.createUserWithEmailAndPassword(email, password)
+                .addOnCompleteListener(this, task -> {
+                    if (!task.isSuccessful()) {
+                        setBusy(false);
+                        showMessage(AuthErrorMessages.registration(task.getException()));
+                        return;
+                    }
+
+                    FirebaseUser user = auth.getCurrentUser();
+
+                    if (user == null) {
+                        setBusy(false);
+                        showMessage("Account was created, but couldn't be loaded. Sign in to continue.");
+                        auth.signOut();
+                        return;
+                    }
+
+                    AuthProfileSync.ensureProfile(user)
+                            .addOnCompleteListener(this, profileTask -> {
+                                if (!profileTask.isSuccessful()) {
+                                    auth.signOut();
+                                    setBusy(false);
+                                    showMessage("Account created, but profile setup failed. Sign in again to retry it.");
+                                    return;
+                                }
+
+                                sendVerificationEmail(user);
+                            });
+                });
     }
 
     private void saveProfileAndContinue(FirebaseUser user) {
@@ -176,20 +204,23 @@ public class RegistrationActivity extends AppCompatActivity {
             showMessage("Account couldn't be loaded. Try again.");
             return;
         }
-        AuthProfileSync.ensureProfile(user).addOnCompleteListener(this, task -> {
-            if (!task.isSuccessful()) {
-                auth.signOut();
-                setBusy(false);
-                showMessage("Couldn't finish sign-in because profile setup failed. Check your connection and retry.");
-                return;
-            }
-            if (!user.isEmailVerified()) {
-                startActivity(new Intent(this, VerifyEmailActivity.class));
-                finish();
-            } else {
-                goHome();
-            }
-        });
+
+        AuthProfileSync.ensureProfile(user)
+                .addOnCompleteListener(this, task -> {
+                    if (!task.isSuccessful()) {
+                        auth.signOut();
+                        setBusy(false);
+                        showMessage("Couldn't finish sign-in because profile setup failed. Check your connection and retry.");
+                        return;
+                    }
+
+                    if (!user.isEmailVerified()) {
+                        startActivity(new Intent(this, VerifyEmailActivity.class));
+                        finish();
+                    } else {
+                        goHome();
+                    }
+                });
     }
 
     private void sendVerificationEmail(FirebaseUser user) {
@@ -200,6 +231,7 @@ public class RegistrationActivity extends AppCompatActivity {
                 auth.signOut();
                 return;
             }
+
             setBusy(false);
             startActivity(new Intent(this, VerifyEmailActivity.class));
             finish();
@@ -208,11 +240,14 @@ public class RegistrationActivity extends AppCompatActivity {
 
     private void startGoogleSignIn() {
         if (busy) return;
+
         if (googleSignInClient == null) {
             showMessage("Google sign-in isn't available right now.");
             return;
         }
+
         setBusy(true);
+
         try {
             googleLauncher.launch(googleSignInClient.getSignInIntent());
         } catch (RuntimeException error) {
@@ -223,7 +258,11 @@ public class RegistrationActivity extends AppCompatActivity {
 
     private void setBusy(boolean value) {
         busy = value;
-        if (pbLoading != null) pbLoading.setVisibility(value ? View.VISIBLE : View.GONE);
+
+        if (pbLoading != null) {
+            pbLoading.setVisibility(value ? View.VISIBLE : View.GONE);
+        }
+
         if (btnGoogle != null) btnGoogle.setEnabled(!value);
         if (btnEmail != null) btnEmail.setEnabled(!value);
         if (tvGoToLogin != null) tvGoToLogin.setEnabled(!value);
@@ -242,16 +281,42 @@ public class RegistrationActivity extends AppCompatActivity {
     }
 
     private void goHome() {
+        FirebaseUser currentUser = auth.getCurrentUser();
+
+        if (currentUser == null) {
+            setBusy(false);
+            showMessage("Account couldn't be loaded. Please sign in again.");
+            goToLogin();
+            return;
+        }
+
+        if (!currentUser.isEmailVerified()) {
+            startActivity(new Intent(this, VerifyEmailActivity.class));
+            finish();
+            return;
+        }
+
+        // Synchronize the FCM token for the verified user.
+        FCMTokenManager.syncToken();
+
         Intent intent = new Intent(this, HomeActivity.class);
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+
         startActivity(intent);
         finish();
     }
 
     private void hideKeyboard() {
         View view = getCurrentFocus();
+
         if (view == null) return;
-        InputMethodManager manager = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-        if (manager != null) manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
+
+        InputMethodManager manager = (InputMethodManager)
+                getSystemService(INPUT_METHOD_SERVICE);
+
+        if (manager != null) {
+            manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        }
     }
 }

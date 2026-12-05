@@ -107,7 +107,6 @@ public class VerifyEmailActivity extends BaseActivity {
     @Override
     protected void onStop() {
         isActivityStarted = false;
-
         stopAutoCheck();
 
         super.onStop();
@@ -130,15 +129,14 @@ public class VerifyEmailActivity extends BaseActivity {
                     return;
                 }
 
-                reloadInProgress = true;
-
                 FirebaseUser currentUser = mAuth.getCurrentUser();
 
                 if (currentUser == null) {
-                    reloadInProgress = false;
                     goToLogin();
                     return;
                 }
+
+                reloadInProgress = true;
 
                 currentUser.reload().addOnCompleteListener(task -> {
                     reloadInProgress = false;
@@ -149,8 +147,8 @@ public class VerifyEmailActivity extends BaseActivity {
 
                     if (!task.isSuccessful()) {
                         tvInfo.setText(
-                                "Unable to check verification status. " +
-                                        "Will try again automatically."
+                                "Unable to check verification status. "
+                                        + "Will try again automatically."
                         );
 
                         scheduleNextAutoCheck();
@@ -184,6 +182,7 @@ public class VerifyEmailActivity extends BaseActivity {
         }
 
         handler.removeCallbacks(autoCheckRunnable);
+
         handler.postDelayed(
                 autoCheckRunnable,
                 AUTO_CHECK_INTERVAL_MS
@@ -221,8 +220,8 @@ public class VerifyEmailActivity extends BaseActivity {
 
             if (task.isSuccessful()) {
                 tvInfo.setText(
-                        "Verification email sent. " +
-                                "Check your inbox and follow the link."
+                        "Verification email sent. "
+                                + "Check your inbox and follow the link."
                 );
 
                 Toast.makeText(
@@ -233,8 +232,8 @@ public class VerifyEmailActivity extends BaseActivity {
 
             } else {
                 tvInfo.setText(
-                        "Unable to send the verification email. " +
-                                "Please try again later."
+                        "Unable to send the verification email. "
+                                + "Please try again later."
                 );
 
                 Toast.makeText(
@@ -273,8 +272,8 @@ public class VerifyEmailActivity extends BaseActivity {
 
             if (!task.isSuccessful()) {
                 tvInfo.setText(
-                        "Unable to check your email verification status. " +
-                                "Please check your connection and try again."
+                        "Unable to check your email verification status. "
+                                + "Please check your connection and try again."
                 );
 
                 Toast.makeText(
@@ -297,8 +296,8 @@ public class VerifyEmailActivity extends BaseActivity {
                 goToHome();
             } else {
                 tvInfo.setText(
-                        "Your email is not verified yet. " +
-                                "Please check your inbox and follow the verification link."
+                        "Your email is not verified yet. "
+                                + "Please check your inbox and follow the verification link."
                 );
 
                 Toast.makeText(
@@ -338,8 +337,6 @@ public class VerifyEmailActivity extends BaseActivity {
             return;
         }
 
-        navigationStarted = true;
-
         stopAutoCheck();
 
         mAuth.signOut();
@@ -352,9 +349,16 @@ public class VerifyEmailActivity extends BaseActivity {
             return;
         }
 
-        navigationStarted = true;
+        FirebaseUser currentUser = mAuth.getCurrentUser();
 
+        if (currentUser == null || !currentUser.isEmailVerified()) {
+            return;
+        }
+
+        navigationStarted = true;
         stopAutoCheck();
+
+        FCMTokenManager.syncToken();
 
         Intent intent = new Intent(this, HomeActivity.class);
 
@@ -373,7 +377,6 @@ public class VerifyEmailActivity extends BaseActivity {
         }
 
         navigationStarted = true;
-
         stopAutoCheck();
 
         Intent intent = new Intent(this, LoginActivity.class);

@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.content.Intent;
@@ -24,6 +25,7 @@ public class ResetPasswordActivity extends AppCompatActivity {
     private TextView tvMessage;
 
     private FirebaseAuth mAuth;
+    private boolean busy = false;
 
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
@@ -36,8 +38,14 @@ public class ResetPasswordActivity extends AppCompatActivity {
         pbResetLoading = findViewById(R.id.pbResetLoading);
         tvMessage = findViewById(R.id.tvMessage);
 
-        if (etResetEmail == null || btnSendReset == null || pbResetLoading == null) {
-            Toast.makeText(this, "UI initialization error", Toast.LENGTH_SHORT).show();
+        if (etResetEmail == null
+                || btnSendReset == null
+                || pbResetLoading == null) {
+            Toast.makeText(
+                    this,
+                    "UI initialization error",
+                    Toast.LENGTH_SHORT
+            ).show();
             finish();
             return;
         }
@@ -45,6 +53,7 @@ public class ResetPasswordActivity extends AppCompatActivity {
         mAuth = FirebaseAuth.getInstance();
 
         btnSendReset.setOnClickListener(v -> sendResetEmail());
+
         if (btnBackToLogin != null) {
             btnBackToLogin.setOnClickListener(v -> {
                 startActivity(new Intent(this, LoginActivity.class));
@@ -54,74 +63,90 @@ public class ResetPasswordActivity extends AppCompatActivity {
     }
 
     private void hideKeyboard() {
-        try {
-            View v = getCurrentFocus();
-            if (v != null) {
-                InputMethodManager imm = (InputMethodManager) getSystemService(
-                        INPUT_METHOD_SERVICE);
-                if (imm != null) imm.hideSoftInputFromWindow(v.getWindowToken(), 0);
-            }
-        } catch (Exception ignored) {}
+        View view = getCurrentFocus();
+
+        if (view == null) return;
+
+        InputMethodManager manager =
+                (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+
+        if (manager != null) {
+            manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        }
     }
 
     private void sendResetEmail() {
+        if (busy) return;
+
         hideKeyboard();
 
-        String email = etResetEmail.getText().toString().trim();
+        etResetEmail.setError(null);
 
-        if (email.isEmpty()) {
-            etResetEmail.setError("Email required");
-            Toast.makeText(this, "Enter your email address", Toast.LENGTH_SHORT).show();
+        String email = AuthInputValidator.normalizeEmail(
+                etResetEmail.getText().toString()
+        );
+
+        if (!AuthInputValidator.isValidEmail(email)) {
+            etResetEmail.setError("Enter a valid email address.");
+            etResetEmail.requestFocus();
             return;
         }
 
-        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches()) {
-            etResetEmail.setError("Invalid email format");
-            Toast.makeText(this, "Please enter a valid email address", Toast.LENGTH_SHORT).show();
-            return;
-        }
+        setBusy(true);
 
-        pbResetLoading.setVisibility(View.VISIBLE);
-        btnSendReset.setEnabled(false);
-        if (tvMessage != null) tvMessage.setVisibility(View.GONE);
+        if (tvMessage != null) {
+            tvMessage.setVisibility(View.GONE);
+        }
 
         mAuth.sendPasswordResetEmail(email)
-                .addOnCompleteListener(task -> {
-                    pbResetLoading.setVisibility(View.GONE);
-                    btnSendReset.setEnabled(true);
+                .addOnCompleteListener(this, task -> {
+                    setBusy(false);
+
+                    // Use the same public response for success and failure
+                    // to avoid revealing whether an account exists.
+                    showResult(
+                            "If an account exists for this email address, "
+                                    + "a password reset link will be sent. "
+                                    + "Check your inbox and spam folder.",
+                            ContextCompat.getColor(
+                                    this,
+                                    android.R.color.black
+                            )
+                    );
 
                     if (task.isSuccessful()) {
-                        if (tvMessage != null) {
-                            tvMessage.setVisibility(View.VISIBLE);
-                            tvMessage.setTextColor(ContextCompat.getColor(this,
-                                    android.R.color.holo_green_dark));
-                            tvMessage.setText("✅ Password reset link sent to:\n" + email
-                                    + "\n\nCheck your email and follow the instructions.");
-                        }
-                        Toast.makeText(this,
-                                "Reset link sent to " + email, Toast.LENGTH_LONG).show();
                         etResetEmail.setText("");
-                    } else {
-                        String errorMsg = "Failed to send reset email";
-                        if (task.getException() != null
-                                && task.getException().getMessage() != null) {
-                            errorMsg = task.getException().getMessage();
-                            if (errorMsg.contains("no user record")) {
-                                errorMsg = "No account found with this email address";
-                            } else if (errorMsg.contains("format is invalid")) {
-                                errorMsg = "Invalid email format";
-                            }
-                        }
-
-                        if (tvMessage != null) {
-                            tvMessage.setVisibility(View.VISIBLE);
-                            tvMessage.setTextColor(ContextCompat.getColor(this,
-                                    android.R.color.holo_red_dark));
-                            tvMessage.setText("❌ " + errorMsg);
-                        }
-                        Toast.makeText(this, "Error: " + errorMsg,
-                                Toast.LENGTH_LONG).show();
                     }
                 });
+    }
+
+    private void setBusy(boolean value) {
+        busy = value;
+
+        pbResetLoading.setVisibility(
+                value ? View.VISIBLE : View.GONE
+        );
+
+        btnSendReset.setEnabled(!value);
+
+        if (btnBackToLogin != null) {
+            btnBackToLogin.setEnabled(!value);
+        }
+
+        etResetEmail.setEnabled(!value);
+    }
+
+    private void showResult(String message, int color) {
+        if (tvMessage != null) {
+            tvMessage.setVisibility(View.VISIBLE);
+            tvMessage.setTextColor(color);
+            tvMessage.setText(message);
+        } else {
+            Toast.makeText(
+                    this,
+                    message,
+                    Toast.LENGTH_LONG
+            ).show();
+        }
     }
 }

@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.app.AlertDialog;
@@ -15,10 +16,10 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.bumptech.glide.Glide;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
+import com.google.firebase.Timestamp;
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
 import com.google.firebase.firestore.FirebaseFirestore;
-import com.google.firebase.Timestamp;
 import com.google.firebase.functions.FirebaseFunctions;
 
 import java.text.SimpleDateFormat;
@@ -40,37 +41,106 @@ public class ProfileActivity extends BaseActivity {
     private BottomNavigationView bottomNavigationView;
 
     private ProfilePostsAdapter postsAdapter;
+
     private final List<Service> myPostsList = new ArrayList<>();
     private final Set<String> promotedServiceIds = new HashSet<>();
 
     private FirebaseAuth mAuth;
     private FirebaseUser currentUser;
 
+    private boolean isLoggingOut = false;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(R.layout.activity_profile);
 
         mAuth = FirebaseAuth.getInstance();
         currentUser = mAuth.getCurrentUser();
 
-        if (currentUser == null) {
-            Toast.makeText(this, "Please sign in", Toast.LENGTH_SHORT).show();
-            startActivity(new Intent(this, LoginActivity.class));
-            finish();
+        if (!hasAuthenticatedSession()) {
+            redirectToLogin();
             return;
         }
 
-        initViews();
+        setContentView(R.layout.activity_profile);
+
+        if (!initViews()) {
+            return;
+        }
+
         setupToolbar();
         loadUserData();
-        loadUserPosts();
         setupRecyclerView();
+        loadUserPosts();
         setupBottomNavigation();
         setupButtons();
     }
 
-    private void initViews() {
+    private boolean hasAuthenticatedSession() {
+        FirebaseUser user = mAuth != null
+                ? mAuth.getCurrentUser()
+                : null;
+
+        if (user == null) {
+            currentUser = null;
+            return false;
+        }
+
+        currentUser = user;
+        return true;
+    }
+
+    private void redirectToLogin() {
+        if (isFinishing() || isLoggingOut) {
+            return;
+        }
+
+        Toast.makeText(
+                this,
+                "Please sign in",
+                Toast.LENGTH_SHORT
+        ).show();
+
+        Intent intent = new Intent(
+                this,
+                LoginActivity.class
+        );
+
+        intent.setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TASK
+        );
+
+        startActivity(intent);
+        finish();
+    }
+
+    private boolean isActivityUsable() {
+        return !isFinishing() && !isDestroyed() && !isLoggingOut;
+    }
+
+    private boolean isCurrentUser(String uid) {
+        if (uid == null || uid.trim().isEmpty()) {
+            return false;
+        }
+
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+
+        return user != null && uid.equals(user.getUid());
+    }
+
+    private boolean ownsService(Service service) {
+        if (service == null || currentUser == null) {
+            return false;
+        }
+
+        String serviceOwnerId = service.getUserId();
+
+        return serviceOwnerId != null
+                && currentUser.getUid().equals(serviceOwnerId);
+    }
+
+    private boolean initViews() {
         Toolbar toolbar = findViewById(R.id.toolbar);
 
         ivProfileAvatar = findViewById(R.id.ivProfileAvatar);
@@ -88,14 +158,21 @@ public class ProfileActivity extends BaseActivity {
         bottomNavigationView = findViewById(R.id.bottomNavigation);
 
         if (btnLogout == null || bottomNavigationView == null) {
-            Toast.makeText(this, "UI initialization error", Toast.LENGTH_SHORT).show();
+            Toast.makeText(
+                    this,
+                    "UI initialization error",
+                    Toast.LENGTH_SHORT
+            ).show();
+
             finish();
-            return;
+            return false;
         }
 
         if (toolbar != null) {
             setSupportActionBar(toolbar);
         }
+
+        return true;
     }
 
     private void setupToolbar() {
@@ -106,7 +183,10 @@ public class ProfileActivity extends BaseActivity {
     }
 
     private void loadUserData() {
-        if (currentUser == null) return;
+        if (!hasAuthenticatedSession()) {
+            redirectToLogin();
+            return;
+        }
 
         String name = currentUser.getDisplayName();
         String email = currentUser.getEmail();
@@ -115,23 +195,34 @@ public class ProfileActivity extends BaseActivity {
 
         try {
             if (currentUser.getMetadata() != null) {
-                creationTime = currentUser.getMetadata().getCreationTimestamp();
+                creationTime = currentUser.getMetadata()
+                        .getCreationTimestamp();
             }
         } catch (Exception ignored) {
         }
 
         if (tvName != null) {
-            tvName.setText(name != null ? name : "User");
+            tvName.setText(
+                    name != null && !name.trim().isEmpty()
+                            ? name
+                            : "User"
+            );
         }
 
         if (tvEmail != null) {
-            tvEmail.setText(email != null ? email : "No email");
+            tvEmail.setText(
+                    email != null && !email.trim().isEmpty()
+                            ? email
+                            : "No email"
+            );
         }
 
         if (tvMemberSince != null) {
             if (creationTime > 0) {
-                SimpleDateFormat sdf =
-                        new SimpleDateFormat("MMM yyyy", Locale.getDefault());
+                SimpleDateFormat sdf = new SimpleDateFormat(
+                        "MMM yyyy",
+                        Locale.getDefault()
+                );
 
                 String date = sdf.format(new Date(creationTime));
                 tvMemberSince.setText("Member since " + date);
@@ -140,29 +231,52 @@ public class ProfileActivity extends BaseActivity {
             }
         }
 
-        if (ivProfileAvatar != null && currentUser.getPhotoUrl() != null) {
-            Glide.with(this)
-                    .load(currentUser.getPhotoUrl())
-                    .placeholder(R.drawable.ic_profile_placeholder)
-                    .error(R.drawable.ic_profile_placeholder)
-                    .into(ivProfileAvatar);
+        if (ivProfileAvatar != null) {
+            if (currentUser.getPhotoUrl() != null) {
+                Glide.with(this)
+                        .load(currentUser.getPhotoUrl())
+                        .placeholder(R.drawable.ic_profile_placeholder)
+                        .error(R.drawable.ic_profile_placeholder)
+                        .into(ivProfileAvatar);
+            } else {
+                ivProfileAvatar.setImageResource(
+                        R.drawable.ic_profile_placeholder
+                );
+            }
         }
     }
 
     private void loadUserPosts() {
+        if (!hasAuthenticatedSession()) {
+            redirectToLogin();
+            return;
+        }
+
+        final String requestedUid = currentUser.getUid();
+
         myPostsList.clear();
+        updatePostsView();
 
         FirebaseService firebaseService = new FirebaseService();
 
         firebaseService.getAllServices(services -> {
             runOnUiThread(() -> {
+                if (!isActivityUsable()) {
+                    return;
+                }
+
+                if (!isCurrentUser(requestedUid)) {
+                    redirectToLogin();
+                    return;
+                }
+
                 myPostsList.clear();
 
-                if (services != null && currentUser != null) {
-                    for (Service s : services) {
-                        if (s != null
-                                && currentUser.getUid().equals(s.getUserId())) {
-                            myPostsList.add(s);
+                if (services != null) {
+                    for (Service service : services) {
+                        if (service != null
+                                && requestedUid.equals(service.getUserId())) {
+                            myPostsList.add(service);
                         }
                     }
                 }
@@ -173,6 +287,10 @@ public class ProfileActivity extends BaseActivity {
     }
 
     private void updatePostsView() {
+        if (!isActivityUsable()) {
+            return;
+        }
+
         if (myPostsList.isEmpty()) {
             if (tvNoPosts != null) {
                 tvNoPosts.setVisibility(View.VISIBLE);
@@ -197,7 +315,9 @@ public class ProfileActivity extends BaseActivity {
     }
 
     private void setupRecyclerView() {
-        if (rvMyPosts == null) return;
+        if (rvMyPosts == null) {
+            return;
+        }
 
         rvMyPosts.setLayoutManager(
                 new LinearLayoutManager(this)
@@ -207,30 +327,59 @@ public class ProfileActivity extends BaseActivity {
         rvMyPosts.setAdapter(postsAdapter);
 
         postsAdapter.setOnItemClickListener(position -> {
-            if (position >= 0 && position < myPostsList.size()) {
-                Service service = myPostsList.get(position);
+            if (!isActivityUsable() || !hasAuthenticatedSession()) {
+                redirectToLogin();
+                return;
+            }
 
-                if (service != null) {
-                    openEditService(service);
-                }
+            if (position < 0 || position >= myPostsList.size()) {
+                return;
+            }
+
+            Service service = myPostsList.get(position);
+
+            if (ownsService(service)) {
+                openEditService(service);
             }
         });
 
         postsAdapter.setOnItemLongClickListener(position -> {
-            if (position >= 0 && position < myPostsList.size()) {
-                Service service = myPostsList.get(position);
+            if (!isActivityUsable() || !hasAuthenticatedSession()) {
+                redirectToLogin();
+                return;
+            }
 
-                if (service != null) {
-                    showDeleteConfirmation(service, position);
-                }
+            if (position < 0 || position >= myPostsList.size()) {
+                return;
+            }
+
+            Service service = myPostsList.get(position);
+
+            if (ownsService(service)) {
+                showDeleteConfirmation(service, position);
             }
         });
+
         postsAdapter.setOnPromotionClickListener((service, isPromoted) -> {
-            if (service == null || service.getId() == null) return;
+            if (!isActivityUsable() || !hasAuthenticatedSession()) {
+                redirectToLogin();
+                return;
+            }
+
+            if (!ownsService(service)
+                    || service.getId() == null
+                    || service.getId().trim().isEmpty()) {
+                return;
+            }
+
             if (isPromoted) {
                 removePromotion(service.getId());
             } else {
-                Intent intent = new Intent(this, ProviderPlansActivity.class);
+                Intent intent = new Intent(
+                        this,
+                        ProviderPlansActivity.class
+                );
+
                 intent.putExtra("serviceId", service.getId());
                 startActivity(intent);
             }
@@ -238,6 +387,12 @@ public class ProfileActivity extends BaseActivity {
     }
 
     private void openEditService(Service service) {
+        if (!isActivityUsable()
+                || !hasAuthenticatedSession()
+                || !ownsService(service)) {
+            return;
+        }
+
         Intent intent = new Intent(
                 this,
                 AddPostActivity.class
@@ -259,6 +414,14 @@ public class ProfileActivity extends BaseActivity {
             Service service,
             int position
     ) {
+        if (!isActivityUsable()
+                || !hasAuthenticatedSession()
+                || !ownsService(service)
+                || service.getId() == null
+                || service.getId().trim().isEmpty()) {
+            return;
+        }
+
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Delete Service")
                 .setMessage(
@@ -270,16 +433,44 @@ public class ProfileActivity extends BaseActivity {
                 .setPositiveButton(
                         "Delete",
                         (d, which) -> {
+                            if (!isActivityUsable()
+                                    || !hasAuthenticatedSession()
+                                    || !ownsService(service)) {
+                                redirectToLogin();
+                                return;
+                            }
+
+                            String serviceId = service.getId();
+
+                            if (serviceId == null
+                                    || serviceId.trim().isEmpty()) {
+                                return;
+                            }
+
+                            String requestedUid = currentUser.getUid();
+
                             FirebaseFirestore.getInstance()
                                     .collection("services")
-                                    .document(service.getId())
+                                    .document(serviceId)
                                     .delete()
                                     .addOnSuccessListener(aVoid -> {
-                                        myPostsList.remove(position);
+                                        if (!isActivityUsable()
+                                                || !isCurrentUser(requestedUid)) {
+                                            return;
+                                        }
 
-                                        postsAdapter.notifyItemRemoved(
-                                                position
-                                        );
+                                        int currentPosition =
+                                                myPostsList.indexOf(service);
+
+                                        if (currentPosition >= 0) {
+                                            myPostsList.remove(currentPosition);
+
+                                            if (postsAdapter != null) {
+                                                postsAdapter.notifyItemRemoved(
+                                                        currentPosition
+                                                );
+                                            }
+                                        }
 
                                         updatePostsView();
 
@@ -289,13 +480,17 @@ public class ProfileActivity extends BaseActivity {
                                                 Toast.LENGTH_SHORT
                                         ).show();
                                     })
-                                    .addOnFailureListener(e ->
-                                            Toast.makeText(
-                                                    this,
-                                                    "Delete failed",
-                                                    Toast.LENGTH_SHORT
-                                            ).show()
-                                    );
+                                    .addOnFailureListener(error -> {
+                                        if (!isActivityUsable()) {
+                                            return;
+                                        }
+
+                                        Toast.makeText(
+                                                this,
+                                                "Delete failed",
+                                                Toast.LENGTH_SHORT
+                                        ).show();
+                                    });
                         }
                 )
                 .setNegativeButton("Cancel", null)
@@ -318,9 +513,15 @@ public class ProfileActivity extends BaseActivity {
     }
 
     private void setupBottomNavigation() {
-        if (bottomNavigationView == null) return;
+        if (bottomNavigationView == null) {
+            return;
+        }
 
         bottomNavigationView.setOnNavigationItemSelectedListener(item -> {
+            if (!hasAuthenticatedSession()) {
+                redirectToLogin();
+                return false;
+            }
 
             int id = item.getItemId();
 
@@ -328,6 +529,7 @@ public class ProfileActivity extends BaseActivity {
                 startActivity(
                         new Intent(this, HomeActivity.class)
                 );
+
                 finish();
                 return true;
 
@@ -335,6 +537,7 @@ public class ProfileActivity extends BaseActivity {
                 startActivity(
                         new Intent(this, ChatListActivity.class)
                 );
+
                 finish();
                 return true;
 
@@ -342,6 +545,7 @@ public class ProfileActivity extends BaseActivity {
                 startActivity(
                         new Intent(this, AddPostActivity.class)
                 );
+
                 finish();
                 return true;
 
@@ -358,100 +562,173 @@ public class ProfileActivity extends BaseActivity {
     }
 
     private void setupButtons() {
-
         if (btnProviderPlans != null) {
-            btnProviderPlans.setOnClickListener(v ->
-                    startActivity(new Intent(this, ProviderPlansActivity.class)));
+            btnProviderPlans.setOnClickListener(v -> {
+                if (!hasAuthenticatedSession()) {
+                    redirectToLogin();
+                    return;
+                }
+
+                startActivity(
+                        new Intent(this, ProviderPlansActivity.class)
+                );
+            });
         }
 
         if (btnEditProfile != null) {
-            btnEditProfile.setOnClickListener(
-                    v -> startActivity(
-                            new Intent(
-                                    this,
-                                    EditProfileActivity.class
-                            )
-                    )
-            );
+            btnEditProfile.setOnClickListener(v -> {
+                if (!hasAuthenticatedSession()) {
+                    redirectToLogin();
+                    return;
+                }
+
+                startActivity(
+                        new Intent(this, EditProfileActivity.class)
+                );
+            });
         }
 
         if (btnMyRequests != null) {
-            btnMyRequests.setOnClickListener(
-                    v -> startActivity(
-                            new Intent(
-                                    this,
-                                    ServiceRequestsActivity.class
-                            )
-                    )
-            );
+            btnMyRequests.setOnClickListener(v -> {
+                if (!hasAuthenticatedSession()) {
+                    redirectToLogin();
+                    return;
+                }
+
+                startActivity(
+                        new Intent(this, ServiceRequestsActivity.class)
+                );
+            });
         }
 
         if (btnLogout != null) {
-            btnLogout.setOnClickListener(
-                    v -> showLogoutDialog()
-            );
+            btnLogout.setOnClickListener(v -> showLogoutDialog());
         }
     }
 
     private void loadActivePromotions() {
-        if (currentUser == null) return;
-        if (postsAdapter != null) postsAdapter.setPromotionStateUnknown();
-        FirebaseFirestore.getInstance().collection("servicePromotions")
-                .whereEqualTo("ownerUid", currentUser.getUid())
+        if (!isActivityUsable() || !hasAuthenticatedSession()) {
+            return;
+        }
+
+        final String requestedUid = currentUser.getUid();
+
+        if (postsAdapter != null) {
+            postsAdapter.setPromotionStateUnknown();
+        }
+
+        FirebaseFirestore.getInstance()
+                .collection("servicePromotions")
+                .whereEqualTo("ownerUid", requestedUid)
                 .whereGreaterThan("expiresAt", Timestamp.now())
                 .get()
                 .addOnSuccessListener(snapshot -> {
+                    if (!isActivityUsable()
+                            || !isCurrentUser(requestedUid)) {
+                        return;
+                    }
+
                     promotedServiceIds.clear();
-                    for (com.google.firebase.firestore.DocumentSnapshot document : snapshot.getDocuments()) {
+
+                    for (com.google.firebase.firestore.DocumentSnapshot document
+                            : snapshot.getDocuments()) {
                         promotedServiceIds.add(document.getId());
                     }
-                    if (postsAdapter != null) postsAdapter.setPromotedServiceIds(promotedServiceIds);
+
+                    if (postsAdapter != null) {
+                        postsAdapter.setPromotedServiceIds(
+                                new HashSet<>(promotedServiceIds)
+                        );
+                    }
                 })
                 .addOnFailureListener(error -> {
-                    // Keep promotion actions disabled until the current state can be verified.
-                    if (postsAdapter != null) postsAdapter.setPromotionStateUnavailable();
+                    if (!isActivityUsable()
+                            || !isCurrentUser(requestedUid)) {
+                        return;
+                    }
+
+                    if (postsAdapter != null) {
+                        postsAdapter.setPromotionStateUnavailable();
+                    }
                 });
     }
 
     private void removePromotion(String serviceId) {
-        java.util.Map<String, Object> payload = new java.util.HashMap<>();
+        if (!isActivityUsable()
+                || !hasAuthenticatedSession()
+                || serviceId == null
+                || serviceId.trim().isEmpty()) {
+            return;
+        }
+
+        final String requestedUid = currentUser.getUid();
+
+        java.util.Map<String, Object> payload =
+                new java.util.HashMap<>();
+
         payload.put("serviceId", serviceId);
+
         FirebaseFunctions.getInstance("europe-west1")
                 .getHttpsCallable("removeProviderPromotion")
                 .call(payload)
                 .addOnSuccessListener(result -> {
+                    if (!isActivityUsable()
+                            || !isCurrentUser(requestedUid)) {
+                        return;
+                    }
+
                     GoProxAnalytics.logPromotionRemoved(this);
-                    Toast.makeText(this, "Promotion stopped. The listing can still appear in regular search.", Toast.LENGTH_LONG).show();
+
+                    Toast.makeText(
+                            this,
+                            "Promotion stopped. The listing can still appear in regular search.",
+                            Toast.LENGTH_LONG
+                    ).show();
+
                     loadActivePromotions();
                 })
-                .addOnFailureListener(error ->
-                        Toast.makeText(this, "Couldn't stop the promotion. Try again.", Toast.LENGTH_LONG).show());
+                .addOnFailureListener(error -> {
+                    if (!isActivityUsable()
+                            || !isCurrentUser(requestedUid)) {
+                        return;
+                    }
+
+                    Toast.makeText(
+                            this,
+                            "Couldn't stop the promotion. Try again.",
+                            Toast.LENGTH_LONG
+                    ).show();
+                });
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+
+        if (mAuth == null) {
+            mAuth = FirebaseAuth.getInstance();
+        }
+
+        if (!hasAuthenticatedSession()) {
+            redirectToLogin();
+            return;
+        }
+
         loadActivePromotions();
     }
 
     private void showLogoutDialog() {
+        if (!isActivityUsable() || !hasAuthenticatedSession()) {
+            redirectToLogin();
+            return;
+        }
+
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Logout")
                 .setMessage("Are you sure you want to logout?")
                 .setPositiveButton(
                         "Yes",
-                        (d, which) -> {
-                            mAuth.signOut();
-
-                            startActivity(
-                                    new Intent(
-                                            this,
-                                            LoginActivity.class
-                                    )
-                            );
-
-                            finish();
-                        }
+                        (d, which) -> performLogout()
                 )
                 .setNegativeButton(
                         "No",
@@ -473,6 +750,37 @@ public class ProfileActivity extends BaseActivity {
             );
         } catch (Exception ignored) {
         }
+    }
+
+    private void performLogout() {
+        if (isLoggingOut) {
+            return;
+        }
+
+        isLoggingOut = true;
+
+        if (mAuth == null) {
+            mAuth = FirebaseAuth.getInstance();
+        }
+
+        mAuth.signOut();
+
+        currentUser = null;
+        myPostsList.clear();
+        promotedServiceIds.clear();
+
+        Intent intent = new Intent(
+                this,
+                LoginActivity.class
+        );
+
+        intent.setFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TASK
+        );
+
+        startActivity(intent);
+        finish();
     }
 
     @Override
