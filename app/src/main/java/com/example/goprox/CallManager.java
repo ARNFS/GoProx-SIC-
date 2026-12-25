@@ -1,8 +1,10 @@
+
 package com.example.goprox;
 
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 
 import com.google.firebase.auth.FirebaseAuth;
 import com.google.firebase.auth.FirebaseUser;
@@ -20,204 +22,399 @@ public class CallManager {
     private volatile boolean isInCall = false;
     private volatile boolean isPaused = false;
 
-    private Context appContext;
-    private String listeningUid;
+    private volatile Context appContext;
 
-    private CallManager() {}
+    private String listeningUid;
+    private String pendingIncomingCallId;
+
+    private final Handler mainHandler =
+            new Handler(Looper.getMainLooper());
+
+    private CallManager() {
+    }
 
     public static CallManager getInstance() {
+
         if (instance == null) {
+
             synchronized (CallManager.class) {
+
                 if (instance == null) {
                     instance = new CallManager();
                 }
             }
         }
+
         return instance;
     }
 
     public synchronized void startListening(Context context) {
-        if (context == null) return;
+
+        if (context == null) {
+            return;
+        }
 
         appContext = context.getApplicationContext();
 
         FirebaseAuth auth = FirebaseAuth.getInstance();
-        if (auth == null) return;
 
-        // Եթե արդեն կա AuthStateListener, հինը հանում ենք,
-        // որպեսզի duplicate listener չստեղծվի։
         if (authStateListener != null) {
+
             auth.removeAuthStateListener(authStateListener);
+
+            authStateListener = null;
         }
 
         authStateListener = firebaseAuth -> {
+
             FirebaseUser user = firebaseAuth.getCurrentUser();
 
             if (user == null) {
+
                 android.util.Log.d(
                         "CallManager",
-                        "🔴 No authenticated user — stopping call listener"
+                        "No authenticated user"
                 );
 
-                stopListening();
+                synchronized (CallManager.this) {
+                    removeCallDocumentListener();
+                    listeningUid = null;
+                    pendingIncomingCallId = null;
+                }
+
                 return;
             }
 
             String uid = user.getUid();
 
-            if (!uid.equals(listeningUid)) {
-                android.util.Log.d(
-                        "CallManager",
-                        "🟢 Auth ready — starting call listener for uid=" + uid
-                );
+            synchronized (CallManager.this) {
 
-                startCallDocumentListener(uid);
+                if (!uid.equals(listeningUid)) {
+
+                    android.util.Log.d(
+                            "CallManager",
+                            "Authentication ready: " + uid
+                    );
+
+                    startCallDocumentListener(uid);
+                }
             }
         };
 
         auth.addAuthStateListener(authStateListener);
 
-        // Եթե Auth-ը արդեն պատրաստ է, անմիջապես listener-ը միացնում ենք։
         FirebaseUser currentUser = auth.getCurrentUser();
 
         if (currentUser != null) {
+
             startCallDocumentListener(currentUser.getUid());
         }
     }
 
     private synchronized void startCallDocumentListener(String uid) {
-        if (uid == null || uid.isEmpty() || appContext == null) {
+
+        if (uid == null
+                || uid.trim().isEmpty()
+                || appContext == null) {
+
             return;
         }
 
-        stopListening();
+        if (uid.equals(listeningUid) && listener != null) {
+            return;
+        }
+
+        removeCallDocumentListener();
 
         listeningUid = uid;
+        pendingIncomingCallId = null;
 
         android.util.Log.d(
                 "CallManager",
-                "📞 Listening to /calls/" + uid
+                "Listening to /calls/" + uid
         );
 
         listener = FirebaseFirestore.getInstance()
                 .collection("calls")
                 .document(uid)
-                .addSnapshotListener((snap, e) -> {
+                .addSnapshotListener((snapshot, error) -> {
 
-                    if (e != null) {
+                    if (error != null) {
+
                         android.util.Log.e(
                                 "CallManager",
-                                "❌ Call listener error: " + e.getMessage(),
-                                e
+                                "Call listener error",
+                                error
                         );
+
                         return;
                     }
 
-                    if (snap == null || !snap.exists()) {
+                    if (snapshot == null) {
                         return;
                     }
 
-                    if (isPaused) {
+                    if (isPaused || isInCall) {
+                        return;
+                    }
+
+                    FirebaseUser currentUser =
+                            FirebaseAuth.getInstance().getCurrentUser();
+
+                    if (currentUser == null
+                            || !uid.equals(currentUser.getUid())
+                            || !uid.equals(listeningUid)) {
+
+                        return;
+                    }
+
+                    if (!snapshot.exists()) {
+
+                        clearPendingCall();
+
+                        return;
+                    }
+
+                    String status =
+                            snapshot.getString("status");
+
+                    String callId =
+                            snapshot.getString("callId");
+
+                    if (!"ringing".equals(status)) {
+
+                        clearPendingCall();
+
                         android.util.Log.d(
                                 "CallManager",
-                                "⏸ Call listener paused"
+                                "Call is no longer ringing"
                         );
+
                         return;
                     }
 
-                    String status = snap.getString("status");
-                    String callerIdFromDb = snap.getString("callerId");
+                    if (callId == null
+                            || callId.trim().isEmpty()) {
 
-                    android.util.Log.d(
-                            "CallManager",
-                            "📞 Call update: uid=" + uid
-                                    + ", status=" + status
-                                    + ", callerId=" + callerIdFromDb
-                    );
+                        android.util.Log.w(
+                                "CallManager",
+                                "Incoming call has no callId"
+                        );
 
-                    if ("ringing".equals(status)
-                            && !isInCall
-                            && !uid.equals(callerIdFromDb)) {
-
-                        handleIncomingCall(appContext, snap);
+                        return;
                     }
+
+                    if (callId.equals(pendingIncomingCallId)) {
+                        return;
+                    }
+
+                    handleIncomingCall(uid, snapshot);
                 });
     }
 
-    private void handleIncomingCall(
-            Context ctx,
-            DocumentSnapshot snap
+    private synchronized void handleIncomingCall(
+            String expectedUid,
+            DocumentSnapshot snapshot
     ) {
-        if (ctx == null || snap == null) return;
 
-        try {
-            String callId = snap.getString("callId");
-            String callerId = snap.getString("callerId");
-            String callerName = snap.getString("callerName");
-            String callerPhotoUrl = snap.getString("callerPhotoUrl");
-            String channelName = snap.getString("channelName");
-            String serviceTitle = snap.getString("serviceTitle");
+        if (snapshot == null
+                || appContext == null
+                || isPaused
+                || isInCall
+                || !expectedUid.equals(listeningUid)) {
 
-            Intent intent =
-                    new Intent(ctx, IncomingCallActivity.class);
+            return;
+        }
 
-            intent.putExtra("callId", callId);
-            intent.putExtra("callerId", callerId);
-            intent.putExtra(
-                    "callerName",
-                    callerName != null ? callerName : "Unknown"
+        String callId =
+                snapshot.getString("callId");
+
+        String callerId =
+                snapshot.getString("callerId");
+
+        String calleeId =
+                snapshot.getString("calleeId");
+
+        String callerName =
+                snapshot.getString("callerName");
+
+        String callerPhotoUrl =
+                snapshot.getString("callerPhotoUrl");
+
+        String channelName =
+                snapshot.getString("channelName");
+
+        String serviceTitle =
+                snapshot.getString("serviceTitle");
+
+        if (callId == null
+                || callerId == null
+                || calleeId == null
+                || channelName == null) {
+
+            android.util.Log.w(
+                    "CallManager",
+                    "Incoming call has incomplete data"
             );
-            intent.putExtra("callerPhotoUrl", callerPhotoUrl);
-            intent.putExtra("channelName", channelName);
-            intent.putExtra("serviceTitle", serviceTitle);
 
-            int flags =
-                    Intent.FLAG_ACTIVITY_NEW_TASK
-                            | Intent.FLAG_ACTIVITY_CLEAR_TOP;
+            return;
+        }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                flags |= Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER;
+        if (!calleeId.equals(expectedUid)
+                || callerId.equals(expectedUid)
+                || callerId.trim().isEmpty()
+                || !channelName.equals(callId)) {
+
+            android.util.Log.w(
+                    "CallManager",
+                    "Incoming call validation failed"
+            );
+
+            return;
+        }
+
+        if (callId.equals(pendingIncomingCallId)) {
+            return;
+        }
+
+        pendingIncomingCallId = callId;
+
+        Context context = appContext;
+
+        Intent intent = new Intent(
+                context,
+                IncomingCallActivity.class
+        );
+
+        intent.putExtra("callId", callId);
+        intent.putExtra("callerId", callerId);
+
+        intent.putExtra(
+                "callerName",
+                callerName != null ? callerName : "Unknown"
+        );
+
+        intent.putExtra(
+                "callerPhotoUrl",
+                callerPhotoUrl != null ? callerPhotoUrl : ""
+        );
+
+        intent.putExtra("channelName", channelName);
+
+        intent.putExtra(
+                "serviceTitle",
+                serviceTitle != null ? serviceTitle : ""
+        );
+
+        intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK
+                        | Intent.FLAG_ACTIVITY_CLEAR_TOP
+        );
+
+        android.util.Log.d(
+                "CallManager",
+                "Incoming call validated: " + callId
+        );
+
+        mainHandler.post(() -> {
+
+            try {
+
+                if (isPaused || isInCall) {
+                    clearPendingCall(callId);
+                    return;
+                }
+
+                FirebaseUser currentUser =
+                        FirebaseAuth.getInstance().getCurrentUser();
+
+                if (currentUser == null
+                        || !expectedUid.equals(currentUser.getUid())) {
+
+                    clearPendingCall(callId);
+                    return;
+                }
+
+                context.startActivity(intent);
+
+                android.util.Log.d(
+                        "CallManager",
+                        "IncomingCallActivity launched"
+                );
+
+            } catch (Exception error) {
+
+                clearPendingCall(callId);
+
+                android.util.Log.e(
+                        "CallManager",
+                        "Failed to launch IncomingCallActivity",
+                        error
+                );
             }
+        });
+    }
 
-            intent.setFlags(flags);
+    private synchronized void clearPendingCall() {
+        pendingIncomingCallId = null;
+    }
 
-            android.util.Log.d(
-                    "CallManager",
-                    "📲 Opening IncomingCallActivity"
-            );
+    private synchronized void clearPendingCall(String callId) {
 
-            ctx.startActivity(intent);
+        if (callId != null
+                && callId.equals(pendingIncomingCallId)) {
 
-        } catch (Exception e) {
-
-            android.util.Log.e(
-                    "CallManager",
-                    "❌ Failed to open IncomingCallActivity",
-                    e
-            );
+            pendingIncomingCallId = null;
         }
     }
 
-    public void pauseListening() {
+    private synchronized void removeCallDocumentListener() {
+
+        if (listener != null) {
+
+            try {
+                listener.remove();
+
+            } catch (Exception error) {
+
+                android.util.Log.e(
+                        "CallManager",
+                        "Failed to remove Firestore listener",
+                        error
+                );
+            }
+
+            listener = null;
+        }
+    }
+
+    public synchronized void pauseListening() {
+
         isPaused = true;
 
         android.util.Log.d(
                 "CallManager",
-                "⏸ Call listening paused"
+                "Call listening paused"
         );
     }
 
-    public void resumeListening() {
+    public synchronized void resumeListening() {
+
         isPaused = false;
 
         android.util.Log.d(
                 "CallManager",
-                "▶️ Call listening resumed"
+                "Call listening resumed"
         );
     }
 
     public void setInCall(boolean inCall) {
-        this.isInCall = inCall;
+
+        isInCall = inCall;
+
+        if (!inCall) {
+            clearPendingCall();
+        }
     }
 
     public boolean isInCall() {
@@ -226,20 +423,14 @@ public class CallManager {
 
     public synchronized void stopListening() {
 
-        if (listener != null) {
-            try {
-                listener.remove();
-            } catch (Exception e) {
-                android.util.Log.e(
-                        "CallManager",
-                        "❌ Failed to remove call listener",
-                        e
-                );
-            }
-
-            listener = null;
-        }
+        removeCallDocumentListener();
 
         listeningUid = null;
+        pendingIncomingCallId = null;
+
+        android.util.Log.d(
+                "CallManager",
+                "Call document listener stopped"
+        );
     }
 }

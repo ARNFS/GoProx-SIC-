@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.content.Intent;
@@ -21,9 +22,15 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseUser;
+import com.google.firebase.firestore.DocumentSnapshot;
 import com.google.firebase.firestore.FirebaseFirestore;
 import com.google.firebase.firestore.ListenerRegistration;
 import com.google.firebase.functions.FirebaseFunctions;
+
+import java.util.Collections;
+import java.util.Map;
 
 import io.agora.rtc2.ChannelMediaOptions;
 import io.agora.rtc2.Constants;
@@ -42,17 +49,37 @@ public class CallActivity extends AppCompatActivity {
             android.Manifest.permission.RECORD_AUDIO
     };
 
-    private FrameLayout flRemote, flLocal;
-    private ImageButton btnMute, btnCamera, btnEndCall, btnSpeaker;
-    private TextView tvRemoteName, tvCallTimer;
+    private FrameLayout flRemote;
+    private FrameLayout flLocal;
+
+    private ImageButton btnMute;
+    private ImageButton btnCamera;
+    private ImageButton btnEndCall;
+    private ImageButton btnSpeaker;
+
+    private TextView tvRemoteName;
+    private TextView tvCallTimer;
 
     private RtcEngine rtcEngine;
+
+    private FirebaseFirestore db;
+    private ListenerRegistration callEndListener;
+
+    private Handler mainHandler;
+    private Handler timerHandler;
+
+    private Runnable timerRunnable;
+
+    private MediaPlayer connectTonePlayer;
+    private MediaPlayer disconnectTonePlayer;
+
+    private volatile boolean ending = false;
+    private volatile boolean cleanupStarted = false;
 
     private boolean isMuted = false;
     private boolean isCameraOn = false;
     private boolean isSpeaker = true;
 
-    private volatile boolean isFinishing = false;
     private boolean callConnected = false;
     private boolean tokenRequestInProgress = false;
 
@@ -64,58 +91,56 @@ public class CallActivity extends AppCompatActivity {
     private String remoteUserName;
     private String serviceTitle;
 
-    private FirebaseFirestore db;
-    private ListenerRegistration callEndListener;
-
-    private Handler mainHandler;
-
-    private Handler timerHandler;
-    private Runnable timerRunnable;
     private long callStartTime = 0;
 
-    private MediaPlayer connectTonePlayer;
-    private MediaPlayer disconnectTonePlayer;
-
-    private float dX, dY;
+    private float dX;
+    private float dY;
 
     private final IRtcEngineEventHandler eventHandler =
             new IRtcEngineEventHandler() {
 
                 @Override
                 public void onUserJoined(int uid, int elapsed) {
+
                     runOnUiThread(() -> {
 
-                        if (!isFinishing && !callConnected) {
-
-                            callConnected = true;
-
-                            playConnectTone();
-
-                            setupRemoteVideo(uid);
-
-                            startCallTimer();
+                        if (ending || cleanupStarted || callConnected) {
+                            return;
                         }
+
+                        callConnected = true;
+
+                        playConnectTone();
+
+                        setupRemoteVideo(uid);
+
+                        startCallTimer();
                     });
                 }
 
                 @Override
                 public void onUserOffline(int uid, int reason) {
+
                     runOnUiThread(() -> {
 
-                        if (!isFinishing) {
+                        if (ending || cleanupStarted) {
+                            return;
+                        }
 
-                            playDisconnectTone();
+                        ending = true;
 
-                            if (mainHandler != null) {
+                        playDisconnectTone();
 
-                                mainHandler.postDelayed(() -> {
+                        if (mainHandler != null) {
 
-                                    if (!isFinishing) {
-                                        cleanupAndFinish();
-                                    }
+                            mainHandler.postDelayed(
+                                    CallActivity.this::cleanupAndFinish,
+                                    1200
+                            );
 
-                                }, 1200);
-                            }
+                        } else {
+
+                            cleanupAndFinish();
                         }
                     });
                 }
@@ -127,21 +152,25 @@ public class CallActivity extends AppCompatActivity {
                         int reason,
                         int elapsed
                 ) {
+
                     runOnUiThread(() -> {
 
-                        if (isFinishing) return;
+                        if (ending || cleanupStarted) {
+                            return;
+                        }
 
-                        if (state ==
-                                Constants.REMOTE_VIDEO_STATE_DECODING) {
+                        if (state == Constants.REMOTE_VIDEO_STATE_DECODING) {
 
                             setupRemoteVideo(uid);
 
-                        } else if (state ==
-                                Constants.REMOTE_VIDEO_STATE_STOPPED) {
+                        } else if (state == Constants.REMOTE_VIDEO_STATE_STOPPED) {
 
-                            flRemote.removeAllViews();
+                            if (flRemote != null) {
 
-                            flRemote.setBackgroundColor(Color.BLACK);
+                                flRemote.removeAllViews();
+
+                                flRemote.setBackgroundColor(Color.BLACK);
+                            }
                         }
                     });
                 }
@@ -152,21 +181,24 @@ public class CallActivity extends AppCompatActivity {
                         int uid,
                         int elapsed
                 ) {
+
                     runOnUiThread(() -> {
 
-                        if (!isFinishing && !callConnected) {
-
-                            if (tvCallTimer != null) {
-                                tvCallTimer.setVisibility(View.GONE);
-                            }
-
-                            updateNameLabel();
+                        if (ending || cleanupStarted) {
+                            return;
                         }
+
+                        if (!callConnected && tvCallTimer != null) {
+                            tvCallTimer.setVisibility(View.GONE);
+                        }
+
+                        updateNameLabel();
                     });
                 }
 
                 @Override
                 public void onTokenPrivilegeWillExpire(String token) {
+
                     runOnUiThread(() -> requestAgoraToken(true));
                 }
             };
@@ -178,49 +210,40 @@ public class CallActivity extends AppCompatActivity {
 
         setContentView(R.layout.activity_call);
 
-        mainHandler =
-                new Handler(Looper.getMainLooper());
-
-        timerHandler =
-                new Handler(Looper.getMainLooper());
+        mainHandler = new Handler(Looper.getMainLooper());
+        timerHandler = new Handler(Looper.getMainLooper());
 
         Intent intent = getIntent();
 
-        channelName =
-                intent.getStringExtra("channelName");
+        channelName = intent.getStringExtra("channelName");
+        currentUserId = intent.getStringExtra("currentUid");
+        otherUserId = intent.getStringExtra("otherUserId");
+        remoteUserName = intent.getStringExtra("remoteUserName");
+        serviceTitle = intent.getStringExtra("serviceTitle");
 
-        currentUserId =
-                intent.getStringExtra("currentUid");
+        if (!validateCallData()) {
 
-        otherUserId =
-                intent.getStringExtra("otherUserId");
+            showErrorAndFinish("Call data error");
 
-        remoteUserName =
-                intent.getStringExtra("remoteUserName");
-
-        serviceTitle =
-                intent.getStringExtra("serviceTitle");
-
-        if (channelName == null
-                || currentUserId == null
-                || otherUserId == null) {
-
-            Toast.makeText(
-                    this,
-                    "Call data error",
-                    Toast.LENGTH_SHORT
-            ).show();
-
-            finish();
             return;
         }
 
-        db =
-                FirebaseFirestore.getInstance();
+        FirebaseUser firebaseUser =
+                FirebaseAuth.getInstance().getCurrentUser();
 
-        localUid = Math.abs(currentUserId.hashCode() % 100000) + 1;
+        if (firebaseUser == null
+                || !currentUserId.equals(firebaseUser.getUid())) {
 
-        initViews();
+            showErrorAndFinish("Authentication error");
+
+            return;
+        }
+
+        db = FirebaseFirestore.getInstance();
+
+        if (!initViews()) {
+            return;
+        }
 
         setupViews();
 
@@ -240,31 +263,59 @@ public class CallActivity extends AppCompatActivity {
         }
     }
 
-    private void initViews() {
+    private boolean validateCallData() {
 
-        flRemote =
-                findViewById(R.id.flRemoteVideo);
+        if (channelName == null
+                || channelName.trim().isEmpty()
+                || currentUserId == null
+                || currentUserId.trim().isEmpty()
+                || otherUserId == null
+                || otherUserId.trim().isEmpty()) {
 
-        flLocal =
-                findViewById(R.id.flLocalVideo);
+            return false;
+        }
 
-        btnMute =
-                findViewById(R.id.btnMute);
+        if (currentUserId.equals(otherUserId)) {
+            return false;
+        }
 
-        btnCamera =
-                findViewById(R.id.btnCamera);
+        String expectedChannel;
 
-        btnEndCall =
-                findViewById(R.id.btnEndCall);
+        if (currentUserId.compareTo(otherUserId) < 0) {
 
-        btnSpeaker =
-                findViewById(R.id.btnSpeaker);
+            expectedChannel = currentUserId + "_" + otherUserId;
 
-        tvRemoteName =
-                findViewById(R.id.tvRemoteName);
+        } else {
 
-        tvCallTimer =
-                findViewById(R.id.tvCallTimer);
+            expectedChannel = otherUserId + "_" + currentUserId;
+        }
+
+        return channelName.equals(expectedChannel);
+    }
+
+    private void showErrorAndFinish(String message) {
+
+        Toast.makeText(
+                this,
+                message,
+                Toast.LENGTH_SHORT
+        ).show();
+
+        finish();
+    }
+
+    private boolean initViews() {
+
+        flRemote = findViewById(R.id.flRemoteVideo);
+        flLocal = findViewById(R.id.flLocalVideo);
+
+        btnMute = findViewById(R.id.btnMute);
+        btnCamera = findViewById(R.id.btnCamera);
+        btnEndCall = findViewById(R.id.btnEndCall);
+        btnSpeaker = findViewById(R.id.btnSpeaker);
+
+        tvRemoteName = findViewById(R.id.tvRemoteName);
+        tvCallTimer = findViewById(R.id.tvCallTimer);
 
         if (flRemote == null
                 || flLocal == null
@@ -278,7 +329,7 @@ public class CallActivity extends AppCompatActivity {
 
             finish();
 
-            return;
+            return false;
         }
 
         flRemote.setBackgroundColor(Color.BLACK);
@@ -286,214 +337,261 @@ public class CallActivity extends AppCompatActivity {
         if (tvCallTimer != null) {
             tvCallTimer.setVisibility(View.GONE);
         }
+
+        return true;
     }
 
     private void setupViews() {
 
-        flLocal.setOnTouchListener(
-                (v, event) -> {
+        flLocal.setOnTouchListener((view, event) -> {
 
-                    if (v == null || event == null) {
-                        return false;
-                    }
+            if (view == null || event == null) {
+                return false;
+            }
 
-                    switch (event.getAction()) {
+            switch (event.getAction()) {
 
-                        case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_DOWN:
 
-                            dX =
-                                    v.getX()
-                                            - event.getRawX();
-
-                            dY =
-                                    v.getY()
-                                            - event.getRawY();
-
-                            break;
-
-                        case MotionEvent.ACTION_MOVE:
-
-                            v.animate()
-                                    .x(event.getRawX() + dX)
-                                    .y(event.getRawY() + dY)
-                                    .setDuration(0)
-                                    .start();
-
-                            break;
-                    }
+                    dX = view.getX() - event.getRawX();
+                    dY = view.getY() - event.getRawY();
 
                     return true;
-                }
-        );
 
-        btnEndCall.setOnClickListener(
-                v -> {
+                case MotionEvent.ACTION_MOVE:
 
-                    if (!isFinishing) {
-                        endCall();
-                    }
-                }
-        );
+                    view.animate()
+                            .x(event.getRawX() + dX)
+                            .y(event.getRawY() + dY)
+                            .setDuration(0)
+                            .start();
+
+                    return true;
+
+                default:
+                    return true;
+            }
+        });
+
+        btnEndCall.setOnClickListener(view -> endCall());
 
         if (btnMute != null) {
 
-            btnMute.setOnClickListener(
-                    v -> {
+            btnMute.setOnClickListener(view -> {
 
-                        if (isFinishing
-                                || rtcEngine == null) {
-                            return;
-                        }
+                if (ending || cleanupStarted || rtcEngine == null) {
+                    return;
+                }
 
-                        isMuted = !isMuted;
+                isMuted = !isMuted;
 
-                        rtcEngine.muteLocalAudioStream(
-                                isMuted
-                        );
+                rtcEngine.muteLocalAudioStream(isMuted);
 
-                        btnMute.setImageResource(
-                                isMuted
-                                        ? R.drawable.ic_mic_off
-                                        : R.drawable.ic_mic_on
-                        );
-                    }
-            );
+                btnMute.setImageResource(
+                        isMuted
+                                ? R.drawable.ic_mic_off
+                                : R.drawable.ic_mic_on
+                );
+            });
         }
 
         if (btnCamera != null) {
 
-            btnCamera.setOnClickListener(
-                    v -> {
+            btnCamera.setOnClickListener(view -> {
 
-                        if (isFinishing
-                                || rtcEngine == null) {
-                            return;
-                        }
+                if (ending || cleanupStarted || rtcEngine == null) {
+                    return;
+                }
 
-                        isCameraOn = !isCameraOn;
+                isCameraOn = !isCameraOn;
 
-                        rtcEngine.muteLocalVideoStream(
-                                !isCameraOn
-                        );
+                rtcEngine.muteLocalVideoStream(!isCameraOn);
 
-                        flLocal.setVisibility(
-                                isCameraOn
-                                        ? View.VISIBLE
-                                        : View.INVISIBLE
-                        );
+                flLocal.setVisibility(
+                        isCameraOn
+                                ? View.VISIBLE
+                                : View.INVISIBLE
+                );
 
-                        btnCamera.setImageResource(
-                                isCameraOn
-                                        ? R.drawable.ic_camera_on
-                                        : R.drawable.ic_camera_off
-                        );
-                    }
-            );
+                btnCamera.setImageResource(
+                        isCameraOn
+                                ? R.drawable.ic_camera_on
+                                : R.drawable.ic_camera_off
+                );
+            });
         }
 
         if (btnSpeaker != null) {
 
-            btnSpeaker.setOnClickListener(
-                    v -> {
+            btnSpeaker.setOnClickListener(view -> {
 
-                        if (isFinishing
-                                || rtcEngine == null) {
-                            return;
-                        }
+                if (ending || cleanupStarted || rtcEngine == null) {
+                    return;
+                }
 
-                        isSpeaker = !isSpeaker;
+                isSpeaker = !isSpeaker;
 
-                        rtcEngine.setEnableSpeakerphone(
-                                isSpeaker
-                        );
+                rtcEngine.setEnableSpeakerphone(isSpeaker);
 
-                        btnSpeaker.setImageResource(
-                                isSpeaker
-                                        ? R.drawable.ic_speaker_on
-                                        : R.drawable.ic_speaker_off
-                        );
-                    }
-            );
+                btnSpeaker.setImageResource(
+                        isSpeaker
+                                ? R.drawable.ic_speaker_on
+                                : R.drawable.ic_speaker_off
+                );
+            });
         }
     }
 
     private void updateNameLabel() {
 
-        if (tvRemoteName != null) {
-
-            String display =
-                    remoteUserName != null
-                            ? remoteUserName
-                            : "User";
-
-            if (serviceTitle != null
-                    && !serviceTitle.isEmpty()) {
-
-                display +=
-                        " • "
-                                + serviceTitle;
-            }
-
-            tvRemoteName.setText(display);
+        if (tvRemoteName == null) {
+            return;
         }
+
+        String display =
+                remoteUserName == null || remoteUserName.trim().isEmpty()
+                        ? "User"
+                        : remoteUserName;
+
+        if (serviceTitle != null && !serviceTitle.trim().isEmpty()) {
+
+            display += " • " + serviceTitle;
+        }
+
+        tvRemoteName.setText(display);
     }
 
     private void listenForCallEnd() {
 
-        if (currentUserId == null) {
+        if (db == null || currentUserId == null) {
             return;
         }
 
-        callEndListener =
-                db.collection("calls")
-                        .document(currentUserId)
-                        .addSnapshotListener((snap, e) -> {
+        callEndListener = db.collection("calls")
+                .document(currentUserId)
+                .addSnapshotListener((snapshot, error) -> {
 
-                            if (e != null
-                                    || isFinishing) {
-                                return;
-                            }
+                    if (error != null || ending || cleanupStarted) {
+                        return;
+                    }
 
-                            if (snap == null
-                                    || !snap.exists()) {
+                    if (snapshot == null || !snapshot.exists()) {
 
-                                runOnUiThread(() -> {
+                        handleRemoteCallEnd();
 
-                                    if (!isFinishing) {
+                        return;
+                    }
 
-                                        playDisconnectTone();
+                    if (!isValidActiveCallDocument(snapshot)) {
 
-                                        mainHandler.postDelayed(
-                                                this::cleanupAndFinish,
-                                                1200
-                                        );
-                                    }
-                                });
-                            }
-                        });
+                        handleRemoteCallEnd();
+                    }
+                });
+    }
+
+    private boolean isValidActiveCallDocument(
+            @NonNull DocumentSnapshot snapshot
+    ) {
+
+        String callerId = snapshot.getString("callerId");
+        String calleeId = snapshot.getString("calleeId");
+        String documentChannel = snapshot.getString("channelName");
+        String documentCallId = snapshot.getString("callId");
+        String status = snapshot.getString("status");
+
+        if (callerId == null
+                || calleeId == null
+                || documentChannel == null
+                || documentCallId == null
+                || status == null) {
+
+            return false;
+        }
+
+        boolean participantsMatch =
+                (callerId.equals(currentUserId)
+                        && calleeId.equals(otherUserId))
+                        ||
+                        (callerId.equals(otherUserId)
+                                && calleeId.equals(currentUserId));
+
+        return participantsMatch
+                && documentChannel.equals(channelName)
+                && documentCallId.equals(channelName)
+                && status.equals("accepted");
+    }
+
+    private void handleRemoteCallEnd() {
+
+        if (ending || cleanupStarted) {
+            return;
+        }
+
+        ending = true;
+
+        runOnUiThread(() -> {
+
+            if (cleanupStarted) {
+                return;
+            }
+
+            playDisconnectTone();
+
+            if (mainHandler != null) {
+
+                mainHandler.postDelayed(
+                        this::cleanupAndFinish,
+                        1200
+                );
+
+            } else {
+
+                cleanupAndFinish();
+            }
+        });
     }
 
     private void endCall() {
 
-        if (isFinishing) {
+        if (ending || cleanupStarted) {
             return;
         }
 
-        isFinishing = true;
+        ending = true;
 
-        if (currentUserId != null) {
+        playDisconnectTone();
 
-            db.collection("calls")
-                    .document(currentUserId)
-                    .delete();
+        if (db == null
+                || currentUserId == null
+                || otherUserId == null) {
+
+            cleanupAndFinish();
+
+            return;
         }
 
-        if (otherUserId != null) {
+        db.runBatch(batch -> {
 
-            db.collection("calls")
-                    .document(otherUserId)
-                    .delete();
-        }
+            batch.delete(
+                    db.collection("calls").document(currentUserId)
+            );
+
+            batch.delete(
+                    db.collection("calls").document(otherUserId)
+            );
+
+        }).addOnFailureListener(error -> {
+
+            if (!isFinishing() && !cleanupStarted) {
+
+                Toast.makeText(
+                        this,
+                        "Could not end call on server",
+                        Toast.LENGTH_SHORT
+                ).show();
+            }
+
+        });
 
         if (mainHandler != null) {
 
@@ -510,13 +608,19 @@ public class CallActivity extends AppCompatActivity {
 
     private void cleanupAndFinish() {
 
-        CallManager.getInstance()
-                .setInCall(false);
+        if (Looper.myLooper() != Looper.getMainLooper()) {
 
-        CallManager.getInstance()
-                .resumeListening();
+            runOnUiThread(this::cleanupAndFinish);
 
-        stopAllMedia();
+            return;
+        }
+
+        if (cleanupStarted) {
+            return;
+        }
+
+        cleanupStarted = true;
+        ending = true;
 
         if (callEndListener != null) {
 
@@ -524,6 +628,10 @@ public class CallActivity extends AppCompatActivity {
 
             callEndListener = null;
         }
+
+        stopCallTimer();
+
+        stopAllMedia();
 
         if (rtcEngine != null) {
 
@@ -537,12 +645,13 @@ public class CallActivity extends AppCompatActivity {
             } catch (Exception ignored) {
             }
 
-            RtcEngine.destroy();
+            try {
+                RtcEngine.destroy();
+            } catch (Exception ignored) {
+            }
 
             rtcEngine = null;
         }
-
-        stopCallTimer();
 
         if (mainHandler != null) {
 
@@ -558,203 +667,214 @@ public class CallActivity extends AppCompatActivity {
             timerHandler = null;
         }
 
-        try {
+        CallManager.getInstance().setInCall(false);
+        CallManager.getInstance().resumeListening();
+
+        if (!isFinishing()) {
             finish();
-        } catch (Exception ignored) {
         }
     }
 
     private void startCallTimer() {
 
-        callStartTime =
-                System.currentTimeMillis();
-
-        timerRunnable =
-                () -> {
-
-                    if (!isFinishing
-                            && tvCallTimer != null) {
-
-                        long elapsed =
-                                System.currentTimeMillis()
-                                        - callStartTime;
-
-                        long seconds =
-                                elapsed / 1000;
-
-                        long minutes =
-                                seconds / 60;
-
-                        seconds =
-                                seconds % 60;
-
-                        tvCallTimer.setText(
-                                String.format(
-                                        "%02d:%02d",
-                                        minutes,
-                                        seconds
-                                )
-                        );
-
-                        tvCallTimer.setVisibility(
-                                View.VISIBLE
-                        );
-
-                        if (timerHandler != null) {
-
-                            timerHandler.postDelayed(
-                                    timerRunnable,
-                                    1000
-                            );
-                        }
-                    }
-                };
-
-        if (timerHandler != null) {
-
-            timerHandler.postDelayed(
-                    timerRunnable,
-                    0
-            );
+        if (timerHandler == null || cleanupStarted) {
+            return;
         }
+
+        callStartTime = System.currentTimeMillis();
+
+        timerRunnable = new Runnable() {
+
+            @Override
+            public void run() {
+
+                if (ending
+                        || cleanupStarted
+                        || tvCallTimer == null
+                        || timerHandler == null) {
+
+                    return;
+                }
+
+                long elapsed =
+                        System.currentTimeMillis() - callStartTime;
+
+                long totalSeconds = elapsed / 1000;
+
+                long minutes = totalSeconds / 60;
+                long seconds = totalSeconds % 60;
+
+                tvCallTimer.setText(
+                        String.format(
+                                java.util.Locale.US,
+                                "%02d:%02d",
+                                minutes,
+                                seconds
+                        )
+                );
+
+                tvCallTimer.setVisibility(View.VISIBLE);
+
+                timerHandler.postDelayed(this, 1000);
+            }
+        };
+
+        timerHandler.post(timerRunnable);
     }
 
     private void stopCallTimer() {
 
-        if (timerHandler != null
-                && timerRunnable != null) {
+        if (timerHandler != null && timerRunnable != null) {
 
-            timerHandler.removeCallbacks(
-                    timerRunnable
-            );
+            timerHandler.removeCallbacks(timerRunnable);
         }
+
+        timerRunnable = null;
     }
 
     private void playConnectTone() {
 
-        try {
-
-            connectTonePlayer =
-                    MediaPlayer.create(
-                            this,
-                            R.raw.call_connect
-                    );
-
-            if (connectTonePlayer != null) {
-
-                connectTonePlayer.start();
-
-                connectTonePlayer.setOnCompletionListener(
-                        mp -> {
-
-                            mp.release();
-
-                            connectTonePlayer = null;
-                        }
-                );
-            }
-
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void playDisconnectTone() {
-
-        try {
-
-            if (disconnectTonePlayer != null) {
-                return;
-            }
-
-            disconnectTonePlayer =
-                    MediaPlayer.create(
-                            this,
-                            R.raw.call_disconnect
-                    );
-
-            if (disconnectTonePlayer != null) {
-
-                disconnectTonePlayer.start();
-
-                disconnectTonePlayer.setOnCompletionListener(
-                        mp -> {
-
-                            mp.release();
-
-                            disconnectTonePlayer = null;
-                        }
-                );
-            }
-
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void stopAllMedia() {
-
-        try {
-
-            if (connectTonePlayer != null) {
-
-                if (connectTonePlayer.isPlaying()) {
-                    connectTonePlayer.stop();
-                }
-
-                connectTonePlayer.release();
-
-                connectTonePlayer = null;
-            }
-
-        } catch (Exception ignored) {
-        }
-
-        try {
-
-            if (disconnectTonePlayer != null) {
-
-                if (disconnectTonePlayer.isPlaying()) {
-                    disconnectTonePlayer.stop();
-                }
-
-                disconnectTonePlayer.release();
-
-                disconnectTonePlayer = null;
-            }
-
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void initAgora() {
-
-        if (isFinishing) {
+        if (ending || cleanupStarted) {
             return;
         }
 
         try {
 
-            RtcEngineConfig config =
-                    new RtcEngineConfig();
+            stopConnectTone();
 
-            config.mContext =
-                    getApplicationContext();
-
-            config.mAppId = BuildConfig.AGORA_APP_ID;
-
-            config.mEventHandler =
-                    eventHandler;
-
-            rtcEngine =
-                    RtcEngine.create(config);
-
-        } catch (Exception e) {
-
-            Toast.makeText(
+            connectTonePlayer = MediaPlayer.create(
                     this,
-                    "Agora init failed: "
-                            + e.getMessage(),
-                    Toast.LENGTH_LONG
-            ).show();
+                    R.raw.call_connect
+            );
+
+            if (connectTonePlayer != null) {
+
+                connectTonePlayer.setOnCompletionListener(player -> {
+
+                    try {
+                        player.release();
+                    } catch (Exception ignored) {
+                    }
+
+                    if (connectTonePlayer == player) {
+                        connectTonePlayer = null;
+                    }
+                });
+
+                connectTonePlayer.start();
+            }
+
+        } catch (Exception ignored) {
+            stopConnectTone();
+        }
+    }
+
+    private void playDisconnectTone() {
+
+        if (disconnectTonePlayer != null || cleanupStarted) {
+            return;
+        }
+
+        try {
+
+            disconnectTonePlayer = MediaPlayer.create(
+                    this,
+                    R.raw.call_disconnect
+            );
+
+            if (disconnectTonePlayer != null) {
+
+                disconnectTonePlayer.setOnCompletionListener(player -> {
+
+                    try {
+                        player.release();
+                    } catch (Exception ignored) {
+                    }
+
+                    if (disconnectTonePlayer == player) {
+                        disconnectTonePlayer = null;
+                    }
+                });
+
+                disconnectTonePlayer.start();
+            }
+
+        } catch (Exception ignored) {
+            stopDisconnectTone();
+        }
+    }
+
+    private void stopConnectTone() {
+
+        if (connectTonePlayer == null) {
+            return;
+        }
+
+        try {
+
+            if (connectTonePlayer.isPlaying()) {
+                connectTonePlayer.stop();
+            }
+
+        } catch (Exception ignored) {
+        }
+
+        try {
+            connectTonePlayer.release();
+        } catch (Exception ignored) {
+        }
+
+        connectTonePlayer = null;
+    }
+
+    private void stopDisconnectTone() {
+
+        if (disconnectTonePlayer == null) {
+            return;
+        }
+
+        try {
+
+            if (disconnectTonePlayer.isPlaying()) {
+                disconnectTonePlayer.stop();
+            }
+
+        } catch (Exception ignored) {
+        }
+
+        try {
+            disconnectTonePlayer.release();
+        } catch (Exception ignored) {
+        }
+
+        disconnectTonePlayer = null;
+    }
+
+    private void stopAllMedia() {
+
+        stopConnectTone();
+        stopDisconnectTone();
+    }
+
+    private void initAgora() {
+
+        if (ending || cleanupStarted) {
+            return;
+        }
+
+        try {
+
+            RtcEngineConfig config = new RtcEngineConfig();
+
+            config.mContext = getApplicationContext();
+            config.mAppId = BuildConfig.AGORA_APP_ID;
+            config.mEventHandler = eventHandler;
+
+            rtcEngine = RtcEngine.create(config);
+
+        } catch (Exception error) {
+
+            showAgoraError("Agora initialization failed");
 
             cleanupAndFinish();
 
@@ -763,11 +883,7 @@ public class CallActivity extends AppCompatActivity {
 
         if (rtcEngine == null) {
 
-            Toast.makeText(
-                    this,
-                    "Agora init failed",
-                    Toast.LENGTH_SHORT
-            ).show();
+            showAgoraError("Agora initialization failed");
 
             cleanupAndFinish();
 
@@ -775,16 +891,6 @@ public class CallActivity extends AppCompatActivity {
         }
 
         try {
-
-            // =====================================================
-            // VIDEO QUALITY
-            // =====================================================
-            //
-            // 1280 x 720
-            // 30 FPS
-            // Adaptive orientation
-            // Quality-priority degradation
-            //
 
             VideoEncoderConfiguration videoConfig =
                     new VideoEncoderConfiguration(
@@ -795,107 +901,48 @@ public class CallActivity extends AppCompatActivity {
                             VideoEncoderConfiguration.MIRROR_MODE_TYPE.MIRROR_MODE_AUTO
                     );
 
-            /*
-             * Prefer image quality when bandwidth is limited.
-             */
             videoConfig.degradationPrefer =
                     VideoEncoderConfiguration.DEGRADATION_PREFERENCE.MAINTAIN_QUALITY;
 
-            /*
-             * Keep SDK-managed minimum bitrate.
-             */
             videoConfig.minBitrate =
                     VideoEncoderConfiguration.DEFAULT_MIN_BITRATE;
 
-            rtcEngine.setVideoEncoderConfiguration(
-                    videoConfig
-            );
-
-            // =====================================================
-            // ENABLE MEDIA
-            // =====================================================
+            rtcEngine.setVideoEncoderConfiguration(videoConfig);
 
             rtcEngine.enableVideo();
-
             rtcEngine.enableAudio();
-
-            // =====================================================
-            // AUDIO
-            // =====================================================
 
             rtcEngine.setAudioProfile(
                     Constants.AUDIO_PROFILE_MUSIC_HIGH_QUALITY_STEREO,
                     Constants.AUDIO_SCENARIO_GAME_STREAMING
             );
 
-            rtcEngine.setEnableSpeakerphone(
-                    true
-            );
+            rtcEngine.setEnableSpeakerphone(true);
 
-            rtcEngine.adjustRecordingSignalVolume(
-                    400
-            );
+            rtcEngine.adjustRecordingSignalVolume(400);
+            rtcEngine.adjustPlaybackSignalVolume(400);
+            rtcEngine.setInEarMonitoringVolume(400);
 
-            rtcEngine.adjustPlaybackSignalVolume(
-                    400
-            );
-
-            rtcEngine.setInEarMonitoringVolume(
-                    400
-            );
-
-            // =====================================================
-            // INITIAL CAMERA STATE
-            // =====================================================
-
-            rtcEngine.muteLocalVideoStream(
-                    true
-            );
-
-            rtcEngine.muteLocalAudioStream(
-                    false
-            );
+            rtcEngine.muteLocalVideoStream(true);
+            rtcEngine.muteLocalAudioStream(false);
 
             if (flLocal != null) {
-
-                flLocal.setVisibility(
-                        View.INVISIBLE
-                );
+                flLocal.setVisibility(View.INVISIBLE);
             }
 
             if (btnCamera != null) {
-
-                btnCamera.setImageResource(
-                        R.drawable.ic_camera_off
-                );
+                btnCamera.setImageResource(R.drawable.ic_camera_off);
             }
 
             if (btnMute != null) {
-
-                btnMute.setImageResource(
-                        R.drawable.ic_mic_on
-                );
+                btnMute.setImageResource(R.drawable.ic_mic_on);
             }
-
-            // =====================================================
-            // LOCAL VIDEO
-            // =====================================================
-
-            setupLocalVideo();
-
-            // =====================================================
-            // JOIN
-            // =====================================================
 
             joinChannel();
 
-        } catch (Exception e) {
+        } catch (Exception error) {
 
-            Toast.makeText(
-                    this,
-                    "Agora setup failed",
-                    Toast.LENGTH_SHORT
-            ).show();
+            showAgoraError("Agora setup failed");
 
             cleanupAndFinish();
         }
@@ -903,7 +950,8 @@ public class CallActivity extends AppCompatActivity {
 
     private void setupLocalVideo() {
 
-        if (isFinishing
+        if (ending
+                || cleanupStarted
                 || rtcEngine == null
                 || flLocal == null) {
 
@@ -912,20 +960,16 @@ public class CallActivity extends AppCompatActivity {
 
         try {
 
-            SurfaceView view =
-                    new SurfaceView(this);
+            SurfaceView surfaceView = new SurfaceView(this);
 
-            view.setZOrderMediaOverlay(
-                    true
-            );
+            surfaceView.setZOrderMediaOverlay(true);
 
             flLocal.removeAllViews();
-
-            flLocal.addView(view);
+            flLocal.addView(surfaceView);
 
             rtcEngine.setupLocalVideo(
                     new VideoCanvas(
-                            view,
+                            surfaceView,
                             VideoCanvas.RENDER_MODE_HIDDEN,
                             localUid
                     )
@@ -933,19 +977,16 @@ public class CallActivity extends AppCompatActivity {
 
             rtcEngine.startPreview();
 
-        } catch (Exception e) {
+        } catch (Exception error) {
 
-            Toast.makeText(
-                    this,
-                    "Camera error",
-                    Toast.LENGTH_SHORT
-            ).show();
+            showAgoraError("Camera initialization failed");
         }
     }
 
     private void setupRemoteVideo(int uid) {
 
-        if (isFinishing
+        if (ending
+                || cleanupStarted
                 || rtcEngine == null
                 || flRemote == null
                 || uid == localUid) {
@@ -955,8 +996,7 @@ public class CallActivity extends AppCompatActivity {
 
         try {
 
-            SurfaceView view =
-                    new SurfaceView(this);
+            SurfaceView surfaceView = new SurfaceView(this);
 
             FrameLayout.LayoutParams params =
                     new FrameLayout.LayoutParams(
@@ -964,27 +1004,16 @@ public class CallActivity extends AppCompatActivity {
                             FrameLayout.LayoutParams.MATCH_PARENT
                     );
 
-            view.setLayoutParams(
-                    params
-            );
-
-            view.setZOrderMediaOverlay(
-                    false
-            );
+            surfaceView.setLayoutParams(params);
+            surfaceView.setZOrderMediaOverlay(false);
 
             flRemote.removeAllViews();
-
-            flRemote.setBackgroundColor(
-                    Color.TRANSPARENT
-            );
-
-            flRemote.addView(
-                    view
-            );
+            flRemote.setBackgroundColor(Color.TRANSPARENT);
+            flRemote.addView(surfaceView);
 
             rtcEngine.setupRemoteVideo(
                     new VideoCanvas(
-                            view,
+                            surfaceView,
                             VideoCanvas.RENDER_MODE_HIDDEN,
                             uid
                     )
@@ -992,17 +1021,16 @@ public class CallActivity extends AppCompatActivity {
 
             updateNameLabel();
 
-        } catch (Exception e) {
+        } catch (Exception error) {
 
-            flRemote.setBackgroundColor(
-                    Color.BLACK
-            );
+            flRemote.setBackgroundColor(Color.BLACK);
         }
     }
 
     private void joinChannel() {
 
-        if (isFinishing
+        if (ending
+                || cleanupStarted
                 || rtcEngine == null
                 || channelName == null) {
 
@@ -1013,8 +1041,13 @@ public class CallActivity extends AppCompatActivity {
     }
 
     private void requestAgoraToken(boolean renew) {
-        if (isFinishing || rtcEngine == null || channelName == null
+
+        if (ending
+                || cleanupStarted
+                || rtcEngine == null
+                || channelName == null
                 || tokenRequestInProgress) {
+
             return;
         }
 
@@ -1022,20 +1055,26 @@ public class CallActivity extends AppCompatActivity {
 
         FirebaseFunctions.getInstance("europe-west1")
                 .getHttpsCallable("getAgoraCallToken")
-                .call(java.util.Collections.singletonMap("channelName", channelName))
+                .call(Collections.singletonMap("channelName", channelName))
                 .addOnSuccessListener(result -> {
+
                     tokenRequestInProgress = false;
 
-                    if (isFinishing || rtcEngine == null) return;
-
-                    Object response = result.getData();
-                    if (!(response instanceof java.util.Map)) {
-                        handleTokenFailure();
+                    if (ending || cleanupStarted || rtcEngine == null) {
                         return;
                     }
 
-                    java.util.Map<?, ?> tokenData =
-                            (java.util.Map<?, ?>) response;
+                    Object response = result.getData();
+
+                    if (!(response instanceof Map)) {
+
+                        handleTokenFailure();
+
+                        return;
+                    }
+
+                    Map<?, ?> tokenData = (Map<?, ?>) response;
+
                     Object tokenValue = tokenData.get("token");
                     Object uidValue = tokenData.get("uid");
                     Object appIdValue = tokenData.get("appId");
@@ -1043,32 +1082,61 @@ public class CallActivity extends AppCompatActivity {
                     if (!(tokenValue instanceof String)
                             || !(uidValue instanceof Number)
                             || !BuildConfig.AGORA_APP_ID.equals(appIdValue)) {
+
                         handleTokenFailure();
+
                         return;
                     }
 
                     String token = (String) tokenValue;
-                    int authorizedUid = ((Number) uidValue).intValue();
+
+                    int authorizedUid =
+                            ((Number) uidValue).intValue();
+
+                    if (token.trim().isEmpty() || authorizedUid <= 0) {
+
+                        handleTokenFailure();
+
+                        return;
+                    }
 
                     if (renew) {
-                        if (authorizedUid != localUid
-                                || rtcEngine.renewToken(token) < 0) {
+
+                        if (authorizedUid != localUid) {
+
+                            handleTokenFailure();
+
+                            return;
+                        }
+
+                        int resultCode = rtcEngine.renewToken(token);
+
+                        if (resultCode < 0) {
                             handleTokenFailure();
                         }
+
                         return;
                     }
 
                     localUid = authorizedUid;
+
+                    setupLocalVideo();
+
                     joinChannelWithToken(token);
                 })
                 .addOnFailureListener(error -> {
+
                     tokenRequestInProgress = false;
+
                     handleTokenFailure();
                 });
     }
 
     private void handleTokenFailure() {
-        if (isFinishing) return;
+
+        if (ending || cleanupStarted) {
+            return;
+        }
 
         Toast.makeText(
                 this,
@@ -1080,59 +1148,72 @@ public class CallActivity extends AppCompatActivity {
     }
 
     private void joinChannelWithToken(String token) {
-        if (isFinishing || rtcEngine == null || channelName == null) {
+
+        if (ending
+                || cleanupStarted
+                || rtcEngine == null
+                || channelName == null) {
+
             return;
         }
 
         try {
 
-            ChannelMediaOptions opts =
-                    new ChannelMediaOptions();
+            ChannelMediaOptions options = new ChannelMediaOptions();
 
-            opts.clientRoleType =
+            options.clientRoleType =
                     Constants.CLIENT_ROLE_BROADCASTER;
 
-            opts.channelProfile =
+            options.channelProfile =
                     Constants.CHANNEL_PROFILE_COMMUNICATION;
 
-            opts.publishCameraTrack =
-                    true;
+            options.publishCameraTrack = true;
+            options.publishMicrophoneTrack = true;
 
-            opts.publishMicrophoneTrack =
-                    true;
+            options.autoSubscribeAudio = true;
+            options.autoSubscribeVideo = true;
 
-            opts.autoSubscribeAudio =
-                    true;
-
-            opts.autoSubscribeVideo =
-                    true;
-
-            rtcEngine.joinChannel(
+            int result = rtcEngine.joinChannel(
                     token,
                     channelName,
                     localUid,
-                    opts
+                    options
             );
 
-        } catch (Exception e) {
+            if (result < 0) {
 
-            Toast.makeText(
-                    this,
-                    "Channel join failed",
-                    Toast.LENGTH_SHORT
-            ).show();
+                showAgoraError("Channel join failed");
+
+                cleanupAndFinish();
+            }
+
+        } catch (Exception error) {
+
+            showAgoraError("Channel join failed");
 
             cleanupAndFinish();
         }
     }
 
+    private void showAgoraError(String message) {
+
+        if (!isFinishing() && !cleanupStarted) {
+
+            Toast.makeText(
+                    this,
+                    message,
+                    Toast.LENGTH_SHORT
+            ).show();
+        }
+    }
+
     private boolean checkPermissions() {
 
-        for (String p : PERMISSIONS) {
+        for (String permission : PERMISSIONS) {
 
             if (ContextCompat.checkSelfPermission(
                     this,
-                    p
+                    permission
             ) != PackageManager.PERMISSION_GRANTED) {
 
                 return false;
@@ -1155,35 +1236,39 @@ public class CallActivity extends AppCompatActivity {
                 grantResults
         );
 
-        if (requestCode == PERM_REQ) {
+        if (requestCode != PERM_REQ) {
+            return;
+        }
 
-            boolean allGranted = true;
+        boolean allGranted =
+                grantResults.length == PERMISSIONS.length;
+
+        if (allGranted) {
 
             for (int result : grantResults) {
 
-                if (result !=
-                        PackageManager.PERMISSION_GRANTED) {
+                if (result != PackageManager.PERMISSION_GRANTED) {
 
                     allGranted = false;
 
                     break;
                 }
             }
+        }
 
-            if (allGranted) {
+        if (allGranted && checkPermissions()) {
 
-                initAgora();
+            initAgora();
 
-            } else {
+        } else {
 
-                Toast.makeText(
-                        this,
-                        "Camera and microphone are required for calls",
-                        Toast.LENGTH_SHORT
-                ).show();
+            Toast.makeText(
+                    this,
+                    "Camera and microphone are required for calls",
+                    Toast.LENGTH_SHORT
+            ).show();
 
-                cleanupAndFinish();
-            }
+            cleanupAndFinish();
         }
     }
 
@@ -1192,16 +1277,14 @@ public class CallActivity extends AppCompatActivity {
             @NonNull Configuration newConfig
     ) {
 
-        super.onConfigurationChanged(
-                newConfig
-        );
+        super.onConfigurationChanged(newConfig);
     }
 
     @Override
     protected void onDestroy() {
 
-        super.onDestroy();
-
         cleanupAndFinish();
+
+        super.onDestroy();
     }
 }

@@ -1,3 +1,4 @@
+
 rules_version = '2';
 
 service cloud.firestore {
@@ -158,8 +159,6 @@ service cloud.firestore {
       // REVIEWS
       match /reviews/{reviewId} {
         allow read: if signedIn();
-
-        // Only submitServiceReview (Admin SDK) can write reviews.
         allow create, update, delete: if false;
       }
     }
@@ -264,18 +263,6 @@ service cloud.firestore {
         || request.resource.data.cancellationReason is string
       );
 
-      // ACCEPTED -> IN_PROGRESS
-      allow update: if signedIn()
-      && resource.data.providerId == request.auth.uid
-      && resource.data.status == "accepted"
-      && request.resource.data.status == "in_progress"
-      && request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly(["status", "startedAt", "updatedAt"])
-      && request.resource.data.startedAt is timestamp
-      && request.resource.data.startedAt == request.time
-      && request.resource.data.updatedAt is timestamp
-      && request.resource.data.updatedAt == request.time;
-
       // ACCEPTED -> CANCELLED
       allow update: if signedIn()
       && resource.data.customerId == request.auth.uid
@@ -297,15 +284,15 @@ service cloud.firestore {
         || request.resource.data.cancellationReason is string
       );
 
-      // IN_PROGRESS -> COMPLETED
+      // ACCEPTED -> IN_PROGRESS
       allow update: if signedIn()
       && resource.data.providerId == request.auth.uid
-      && resource.data.status == "in_progress"
-      && request.resource.data.status == "completed"
+      && resource.data.status == "accepted"
+      && request.resource.data.status == "in_progress"
       && request.resource.data.diff(resource.data).affectedKeys()
-        .hasOnly(["status", "completedAt", "updatedAt"])
-      && request.resource.data.completedAt is timestamp
-      && request.resource.data.completedAt == request.time
+        .hasOnly(["status", "startedAt", "updatedAt"])
+      && request.resource.data.startedAt is timestamp
+      && request.resource.data.startedAt == request.time
       && request.resource.data.updatedAt is timestamp
       && request.resource.data.updatedAt == request.time;
 
@@ -384,24 +371,38 @@ service cloud.firestore {
       && request.resource.data.diff(resource.data).affectedKeys()
         .hasOnly(["status"])
       && (
+        // Caller cancels incoming call document.
         (
           resource.data.callerId == request.auth.uid
           && resource.data.status == "ringing"
           && request.resource.data.status == "cancelled"
         )
         ||
+        // Caller cancels their own caller-state document.
+        (
+          callId == request.auth.uid
+          && resource.data.callerId == request.auth.uid
+          && resource.data.calleeId is string
+          && resource.data.calleeId != request.auth.uid
+          && resource.data.status == "calling"
+          && request.resource.data.status == "cancelled"
+        )
+        ||
+        // Callee accepts incoming call.
         (
           resource.data.calleeId == request.auth.uid
           && resource.data.status == "ringing"
           && request.resource.data.status == "accepted"
         )
         ||
+        // Callee declines incoming call.
         (
           resource.data.calleeId == request.auth.uid
           && resource.data.status == "ringing"
           && request.resource.data.status == "declined"
         )
         ||
+        // Caller state is accepted by callee.
         (
           resource.data.callerId == callId
           && resource.data.calleeId == request.auth.uid
@@ -409,6 +410,7 @@ service cloud.firestore {
           && request.resource.data.status == "accepted"
         )
         ||
+        // Caller state is declined by callee.
         (
           resource.data.callerId == callId
           && resource.data.calleeId == request.auth.uid
