@@ -57,6 +57,7 @@ import java.util.Set;
 
 public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
+    private static final String TAG = "HomeActivity";
     private static final int NOTIFICATION_PERMISSION_REQUEST_CODE = 1001;
 
     private RecyclerView recyclerView;
@@ -102,6 +103,9 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     private List<String> cityList = new ArrayList<>();
     private List<String> countryList = new ArrayList<>();
 
+    // UID of the user who opened this HomeActivity instance.
+    private String authenticatedUid;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -109,6 +113,15 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         if (!requireAuthenticatedSession()) {
             return;
         }
+
+        FirebaseUser currentUser = FirebaseAuth.getInstance().getCurrentUser();
+
+        if (currentUser == null || currentUser.isAnonymous()) {
+            requireAuthenticatedSession();
+            return;
+        }
+
+        authenticatedUid = currentUser.getUid();
 
         setContentView(R.layout.activity_home);
 
@@ -120,7 +133,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         initViews();
 
-        if (isFinishing()) {
+        if (isFinishing() || isDestroyed()) {
             return;
         }
 
@@ -144,8 +157,69 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         requestNotificationPermission();
     }
 
+    /**
+     * Checks that this Activity still belongs to the same authenticated user.
+     *
+     * If the session has disappeared, BaseActivity redirects to LoginActivity.
+     * If another user has signed in, this Activity is closed and the app
+     * returns to its authentication router.
+     */
+    private boolean isSessionValid() {
+        if (isFinishing() || isDestroyed()) {
+            return false;
+        }
+
+        FirebaseUser currentUser = FirebaseAuth.getInstance().getCurrentUser();
+
+        if (currentUser == null || currentUser.isAnonymous()) {
+            requireAuthenticatedSession();
+            return false;
+        }
+
+        if (authenticatedUid == null) {
+            authenticatedUid = currentUser.getUid();
+            return true;
+        }
+
+        if (!authenticatedUid.equals(currentUser.getUid())) {
+            android.util.Log.w(
+                    TAG,
+                    "Authenticated user changed. Closing stale HomeActivity."
+            );
+
+            Intent intent = new Intent(this, MainActivity.class);
+            intent.setFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_CLEAR_TASK
+            );
+
+            startActivity(intent);
+            finish();
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Checks both the current session and the UID captured when an
+     * asynchronous operation was started.
+     */
+    private boolean isSessionValidFor(String expectedUid) {
+        if (expectedUid == null || !isSessionValid()) {
+            return false;
+        }
+
+        return expectedUid.equals(authenticatedUid);
+    }
+
     private void requestNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return;
+        }
+
+        if (!isSessionValid()) {
             return;
         }
 
@@ -180,6 +254,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
             return;
         }
 
+        if (!isSessionValid()) {
+            return;
+        }
+
         if (grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
 
@@ -202,7 +280,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     protected void onResume() {
         super.onResume();
 
-        if (isFinishing() || isDestroyed()) {
+        if (!isSessionValid()) {
             return;
         }
 
@@ -210,12 +288,18 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void loadActivePromotions() {
+        if (!isSessionValid()) {
+            return;
+        }
+
+        final String requestUid = authenticatedUid;
+
         FirebaseFirestore.getInstance()
                 .collection("servicePromotions")
                 .whereGreaterThan("expiresAt", Timestamp.now())
                 .get()
                 .addOnSuccessListener(snapshot -> {
-                    if (isFinishing() || isDestroyed()) {
+                    if (!isSessionValidFor(requestUid)) {
                         return;
                     }
 
@@ -244,9 +328,15 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     }
                 })
                 .addOnFailureListener(error -> {
-                    if (isFinishing() || isDestroyed()) {
+                    if (!isSessionValidFor(requestUid)) {
                         return;
                     }
+
+                    android.util.Log.w(
+                            TAG,
+                            "Failed to load active promotions.",
+                            error
+                    );
 
                     synchronized (sponsoredServiceIds) {
                         sponsoredServiceIds.clear();
@@ -264,7 +354,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
 
-        if (intent == null) {
+        if (!isSessionValid() || intent == null) {
             return;
         }
 
@@ -303,7 +393,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         } catch (Exception error) {
             android.util.Log.e(
-                    "HomeActivity",
+                    TAG,
                     "Failed to read raw resource: " + resId,
                     error
             );
@@ -338,6 +428,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void setupMap() {
+        if (!isSessionValid()) {
+            return;
+        }
+
         SupportMapFragment mapFragment =
                 (SupportMapFragment) getSupportFragmentManager()
                         .findFragmentById(R.id.mapView);
@@ -356,6 +450,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
     @Override
     public void onMapReady(@NonNull GoogleMap googleMap) {
+        if (!isSessionValid()) {
+            return;
+        }
+
         mMap = googleMap;
 
         if (mMap == null) {
@@ -375,7 +473,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         } catch (SecurityException error) {
             android.util.Log.w(
-                    "HomeActivity",
+                    TAG,
                     "Location permission unavailable.",
                     error
             );
@@ -392,10 +490,13 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                         ) == PackageManager.PERMISSION_GRANTED;
 
                 if (hasLocationPermission) {
+                    final String requestUid = authenticatedUid;
+
                     fusedLocationClient.getLastLocation()
                             .addOnSuccessListener(location -> {
-                                if (location != null && mMap != null
-                                        && !isFinishing() && !isDestroyed()) {
+                                if (location != null
+                                        && mMap != null
+                                        && isSessionValidFor(requestUid)) {
 
                                     LatLng currentLatLng = new LatLng(
                                             location.getLatitude(),
@@ -412,7 +513,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                             })
                             .addOnFailureListener(error ->
                                     android.util.Log.w(
-                                            "HomeActivity",
+                                            TAG,
                                             "Could not retrieve last location.",
                                             error
                                     )
@@ -421,7 +522,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
             } catch (SecurityException error) {
                 android.util.Log.w(
-                        "HomeActivity",
+                        TAG,
                         "Location access was denied.",
                         error
                 );
@@ -432,7 +533,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void addMarkersToMap() {
-        if (mMap == null || isFinishing() || isDestroyed()) {
+        if (!isSessionValid() || mMap == null) {
             return;
         }
 
@@ -480,7 +581,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
                 } catch (Exception error) {
                     android.util.Log.w(
-                            "HomeActivity",
+                            TAG,
                             "Could not create service marker.",
                             error
                     );
@@ -489,7 +590,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         mMap.setOnMarkerClickListener(marker -> {
-            if (marker == null) {
+            if (!isSessionValid() || marker == null) {
                 return false;
             }
 
@@ -505,7 +606,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void openServiceDetail(Service service) {
-        if (service == null || isFinishing() || isDestroyed()) {
+        if (!isSessionValid() || service == null) {
             return;
         }
 
@@ -534,7 +635,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void setWelcomeMessage() {
-        if (tvWelcome == null) {
+        if (tvWelcome == null || !isSessionValid()) {
             return;
         }
 
@@ -563,9 +664,11 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void loadServicesFromFirebase() {
-        if (firebaseService == null) {
+        if (!isSessionValid() || firebaseService == null) {
             return;
         }
+
+        final String requestUid = authenticatedUid;
 
         isLoadingServices = true;
         serviceLoadFailed = false;
@@ -578,7 +681,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     @Override
                     public void onSuccess(List<Service> services) {
                         runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) {
+                            if (!isSessionValidFor(requestUid)) {
                                 return;
                             }
 
@@ -600,7 +703,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     @Override
                     public void onFailure(Exception error) {
                         runOnUiThread(() -> {
-                            if (isFinishing() || isDestroyed()) {
+                            if (!isSessionValidFor(requestUid)) {
                                 return;
                             }
 
@@ -608,7 +711,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                             serviceLoadFailed = true;
 
                             android.util.Log.e(
-                                    "HomeActivity",
+                                    TAG,
                                     "Failed to load services.",
                                     error
                             );
@@ -621,6 +724,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void refreshDisplayedServices() {
+        if (!isSessionValid()) {
+            return;
+        }
+
         List<Service> filtered = getBaseFilteredServices();
 
         String query = etSearch != null
@@ -996,6 +1103,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 );
 
                 btnEmptyAction.setOnClickListener(v -> {
+                    if (!isSessionValid()) {
+                        return;
+                    }
+
                     if (serviceLoadFailed) {
                         loadServicesFromFirebase();
 
@@ -1017,6 +1128,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void clearSearchAndFilters() {
+        if (!isSessionValid()) {
+            return;
+        }
+
         if (etSearch != null) {
             etSearch.setText("");
         }
@@ -1041,23 +1156,35 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
     private void setupAIToggle() {
         if (ivAIToggle != null) {
-            ivAIToggle.setOnClickListener(v ->
-                    startActivity(
-                            new Intent(this, AIDialogActivity.class)
-                    )
-            );
+            ivAIToggle.setOnClickListener(v -> {
+                if (!isSessionValid()) {
+                    return;
+                }
+
+                startActivity(
+                        new Intent(this, AIDialogActivity.class)
+                );
+            });
         }
     }
 
     private void setupFilterButton() {
         if (ivFilter != null) {
-            ivFilter.setOnClickListener(v ->
-                    showFilterDialog()
-            );
+            ivFilter.setOnClickListener(v -> {
+                if (!isSessionValid()) {
+                    return;
+                }
+
+                showFilterDialog();
+            });
         }
     }
 
     private void showFilterDialog() {
+        if (!isSessionValid()) {
+            return;
+        }
+
         AlertDialog.Builder builder =
                 new AlertDialog.Builder(this);
 
@@ -1185,6 +1312,11 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         AlertDialog dialog = builder.create();
 
         btnApply.setOnClickListener(v -> {
+            if (!isSessionValid()) {
+                dialog.dismiss();
+                return;
+            }
+
             Set<String> newSelectedProfessions =
                     new HashSet<>();
 
@@ -1257,6 +1389,11 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         });
 
         btnReset.setOnClickListener(v -> {
+            if (!isSessionValid()) {
+                dialog.dismiss();
+                return;
+            }
+
             selectedProfessions.clear();
 
             minPrice = -1;
@@ -1345,6 +1482,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                     int before,
                     int count
             ) {
+                if (!isSessionValid()) {
+                    return;
+                }
+
                 filterServices(
                         s != null ? s.toString() : ""
                 );
@@ -1357,7 +1498,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
     }
 
     private void filterServices(String query) {
-        if (serviceAdapter == null) {
+        if (!isSessionValid() || serviceAdapter == null) {
             return;
         }
 
@@ -1391,6 +1532,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         bottomNavigationView.setOnNavigationItemSelectedListener(item -> {
+            if (!isSessionValid()) {
+                return false;
+            }
+
             int id = item.getItemId();
 
             if (id == R.id.nav_home) {
@@ -1432,6 +1577,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         serviceAdapter.setOnItemClickListener(position -> {
+            if (!isSessionValid()) {
+                return;
+            }
+
             synchronized (serviceList) {
                 if (position < 0
                         || position >= serviceList.size()) {
@@ -1453,6 +1602,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         }
 
         serviceAdapter.setOnItemLongClickListener(position -> {
+            if (!isSessionValid()) {
+                return;
+            }
+
             FirebaseUser currentUser =
                     FirebaseAuth.getInstance().getCurrentUser();
 
@@ -1487,10 +1640,27 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         });
     }
 
+    private boolean isServiceOwnedByCurrentUser(Service service) {
+        if (!isSessionValid() || service == null) {
+            return false;
+        }
+
+        FirebaseUser currentUser =
+                FirebaseAuth.getInstance().getCurrentUser();
+
+        return currentUser != null
+                && service.getUserId() != null
+                && currentUser.getUid().equals(service.getUserId());
+    }
+
     private void showRenameDeleteDialog(
             Service service,
             int position
     ) {
+        if (!isServiceOwnedByCurrentUser(service)) {
+            return;
+        }
+
         String[] options = {
                 "Edit",
                 "Delete"
@@ -1499,6 +1669,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
         new AlertDialog.Builder(this)
                 .setTitle(service.getName())
                 .setItems(options, (dialog, which) -> {
+                    if (!isServiceOwnedByCurrentUser(service)) {
+                        return;
+                    }
+
                     if (which == 0) {
                         Intent intent = new Intent(
                                 HomeActivity.this,
@@ -1528,6 +1702,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
             Service service,
             int position
     ) {
+        if (!isServiceOwnedByCurrentUser(service)) {
+            return;
+        }
+
         EditText input = new EditText(this);
 
         input.setText(service.getName());
@@ -1537,6 +1715,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 .setTitle("Rename Service")
                 .setView(input)
                 .setPositiveButton("Save", (dialog, which) -> {
+                    if (!isServiceOwnedByCurrentUser(service)) {
+                        return;
+                    }
+
                     String newName = input.getText()
                             .toString()
                             .trim();
@@ -1562,11 +1744,18 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                         return;
                     }
 
+                    final String requestUid = authenticatedUid;
+
                     FirebaseFirestore.getInstance()
                             .collection("services")
                             .document(service.getId())
                             .update("name", newName)
                             .addOnSuccessListener(unused -> {
+                                if (!isSessionValidFor(requestUid)
+                                        || !requestUid.equals(service.getUserId())) {
+                                    return;
+                                }
+
                                 service.setName(newName);
 
                                 refreshDisplayedServices();
@@ -1577,14 +1766,18 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                                         Toast.LENGTH_SHORT
                                 ).show();
                             })
-                            .addOnFailureListener(error ->
-                                    Toast.makeText(
-                                            this,
-                                            "Rename failed: "
-                                                    + error.getMessage(),
-                                            Toast.LENGTH_LONG
-                                    ).show()
-                            );
+                            .addOnFailureListener(error -> {
+                                if (!isSessionValidFor(requestUid)) {
+                                    return;
+                                }
+
+                                Toast.makeText(
+                                        this,
+                                        "Rename failed: "
+                                                + error.getMessage(),
+                                        Toast.LENGTH_LONG
+                                ).show();
+                            });
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -1594,6 +1787,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
             Service service,
             int position
     ) {
+        if (!isServiceOwnedByCurrentUser(service)) {
+            return;
+        }
+
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Delete Service")
                 .setMessage(
@@ -1603,6 +1800,10 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                 )
                 .setIcon(R.drawable.ic_warning)
                 .setPositiveButton("Delete", (d, which) -> {
+                    if (!isServiceOwnedByCurrentUser(service)) {
+                        return;
+                    }
+
                     if (firebaseService == null) {
                         return;
                     }
@@ -1618,6 +1819,8 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                         return;
                     }
 
+                    final String requestUid = authenticatedUid;
+
                     firebaseService.deleteService(
                             service.getId(),
                             new FirebaseService.OnDeleteListener() {
@@ -1625,12 +1828,23 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                                 @Override
                                 public void onSuccess() {
                                     runOnUiThread(() -> {
+                                        if (!isSessionValidFor(requestUid)
+                                                || !requestUid.equals(service.getUserId())) {
+                                            return;
+                                        }
+
                                         synchronized (serviceList) {
                                             serviceList.remove(service);
                                         }
 
                                         synchronized (originalServiceList) {
                                             originalServiceList.remove(service);
+                                        }
+
+                                        synchronized (sponsoredServiceIds) {
+                                            sponsoredServiceIds.remove(
+                                                    service.getId()
+                                            );
                                         }
 
                                         refreshDisplayedServices();
@@ -1646,7 +1860,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
                                 @Override
                                 public void onFailure(String error) {
                                     runOnUiThread(() -> {
-                                        if (isFinishing() || isDestroyed()) {
+                                        if (!isSessionValidFor(requestUid)) {
                                             return;
                                         }
 
@@ -1676,7 +1890,7 @@ public class HomeActivity extends BaseActivity implements OnMapReadyCallback {
 
         } catch (Exception error) {
             android.util.Log.w(
-                    "HomeActivity",
+                    TAG,
                     "Could not style delete button.",
                     error
             );

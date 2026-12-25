@@ -1,3 +1,4 @@
+
 package com.example.goprox;
 
 import android.app.Activity;
@@ -5,6 +6,8 @@ import android.content.Intent;
 import android.widget.Toast;
 
 import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseUser;
+import com.google.firebase.firestore.DocumentReference;
 import com.google.firebase.firestore.FirebaseFirestore;
 
 import java.util.HashMap;
@@ -12,120 +15,167 @@ import java.util.Map;
 
 public class CallHelper {
 
-    public static void startCall(Activity activity, String otherUserId,
-                                 String otherUserName, String serviceTitle) {
-        if (activity == null || otherUserId == null || otherUserId.isEmpty()) return;
+    public static void startCall(
+            Activity activity,
+            String otherUserId,
+            String otherUserName,
+            String serviceTitle
+    ) {
+        if (activity == null
+                || activity.isFinishing()
+                || activity.isDestroyed()
+                || otherUserId == null
+                || otherUserId.trim().isEmpty()) {
+            return;
+        }
 
-        FirebaseFirestore db = FirebaseFirestore.getInstance();
-        FirebaseAuth auth = FirebaseAuth.getInstance();
+        FirebaseUser user =
+                FirebaseAuth.getInstance().getCurrentUser();
 
-        if (auth.getCurrentUser() == null) return;
+        if (user == null) {
+            showError(activity, "Authentication required");
+            return;
+        }
 
-        String currentUserId = auth.getCurrentUser().getUid();
+        String currentUserId = user.getUid();
 
         if (otherUserId.equals(currentUserId)) {
-            Toast.makeText(activity, "You cannot call yourself", Toast.LENGTH_SHORT).show();
+            showError(activity, "You cannot call yourself");
             return;
         }
 
-        if (CallManager.getInstance().isInCall()) {
-            Toast.makeText(activity, "Already in a call", Toast.LENGTH_SHORT).show();
+        CallManager manager = CallManager.getInstance();
+
+        if (manager.isInCall()) {
+            showError(activity, "Already in a call");
             return;
         }
 
-        CallManager.getInstance().pauseListening();
-        CallManager.getInstance().setInCall(true);
+        manager.pauseListening();
+        manager.setInCall(true);
 
-        String channelName = (currentUserId.compareTo(otherUserId) < 0)
-                ? currentUserId + "_" + otherUserId
-                : otherUserId + "_" + currentUserId;
+        String channelName =
+                currentUserId.compareTo(otherUserId) < 0
+                        ? currentUserId + "_" + otherUserId
+                        : otherUserId + "_" + currentUserId;
 
-        String myName = auth.getCurrentUser().getDisplayName();
+        String myName = user.getDisplayName();
+
         if (myName == null || myName.trim().isEmpty()) {
             myName = "User";
         }
 
         String finalServiceTitle =
-                (serviceTitle != null && !serviceTitle.isEmpty())
-                        ? serviceTitle
-                        : "";
+                serviceTitle != null ? serviceTitle : "";
 
-        /*
-         * Document stored at /calls/{calleeUid}
-         *
-         * This is the incoming-call document.
-         */
-        Map<String, Object> callData = new HashMap<>();
-        callData.put("callId", channelName);
-        callData.put("callerId", currentUserId);
-        callData.put("calleeId", otherUserId);
-        callData.put("callerName", myName);
-        callData.put("callerPhotoUrl", "");
-        callData.put("channelName", channelName);
-        callData.put("serviceTitle", finalServiceTitle);
-        callData.put("status", "ringing");
+        String finalRemoteUserName =
+                otherUserName != null && !otherUserName.trim().isEmpty()
+                        ? otherUserName
+                        : "User";
 
-        /*
-         * Document stored at /calls/{callerUid}
-         *
-         * This is the caller's own call-state document.
-         */
-        Map<String, Object> selfData = new HashMap<>();
-        selfData.put("callId", channelName);
-        selfData.put("callerId", currentUserId);
-        selfData.put("calleeId", otherUserId);
-        selfData.put("otherUserId", otherUserId);
-        selfData.put("channelName", channelName);
-        selfData.put("status", "calling");
+        Map<String, Object> incomingData = new HashMap<>();
+        incomingData.put("callId", channelName);
+        incomingData.put("callerId", currentUserId);
+        incomingData.put("calleeId", otherUserId);
+        incomingData.put("callerName", myName);
+        incomingData.put("callerPhotoUrl", "");
+        incomingData.put("channelName", channelName);
+        incomingData.put("serviceTitle", finalServiceTitle);
+        incomingData.put("status", "ringing");
 
-        db.collection("calls")
-                .document(otherUserId)
-                .set(callData)
-                .addOnFailureListener(e -> {
-                    CallManager.getInstance().setInCall(false);
-                    CallManager.getInstance().resumeListening();
-                    Toast.makeText(
-                            activity,
-                            "Failed to start call",
-                            Toast.LENGTH_SHORT
-                    ).show();
-                });
+        Map<String, Object> callerData = new HashMap<>();
+        callerData.put("callId", channelName);
+        callerData.put("callerId", currentUserId);
+        callerData.put("calleeId", otherUserId);
+        callerData.put("otherUserId", otherUserId);
+        callerData.put("channelName", channelName);
+        callerData.put("status", "calling");
 
-        db.collection("calls")
-                .document(currentUserId)
-                .set(selfData)
-                .addOnSuccessListener(v -> {
-                    Intent intent =
-                            new Intent(activity, OutgoingCallActivity.class);
+        FirebaseFirestore db =
+                FirebaseFirestore.getInstance();
 
-                    intent.putExtra("channelName", channelName);
-                    intent.putExtra("currentUid", currentUserId);
-                    intent.putExtra("otherUserId", otherUserId);
-                    intent.putExtra(
-                            "remoteUserName",
-                            otherUserName != null ? otherUserName : "User"
-                    );
-                    intent.putExtra("serviceTitle", finalServiceTitle);
+        DocumentReference incomingRef =
+                db.collection("calls").document(otherUserId);
 
-                    activity.startActivity(intent);
-                })
-                .addOnFailureListener(e -> {
-                    CallManager.getInstance().setInCall(false);
-                    CallManager.getInstance().resumeListening();
+        DocumentReference callerRef =
+                db.collection("calls").document(currentUserId);
 
-                    /*
-                     * Clean up the incoming-call document because
-                     * creating the caller-state document failed.
-                     */
-                    db.collection("calls")
-                            .document(otherUserId)
-                            .delete();
+        db.runTransaction(transaction -> {
 
-                    Toast.makeText(
-                            activity,
-                            "Failed to start call",
-                            Toast.LENGTH_SHORT
-                    ).show();
-                });
+            // Do not overwrite an existing call.
+            if (transaction.get(incomingRef).exists()) {
+                throw new IllegalStateException(
+                        "Recipient already has an active call"
+                );
+            }
+
+            if (transaction.get(callerRef).exists()) {
+                throw new IllegalStateException(
+                        "Caller already has an active call"
+                );
+            }
+
+            // Both documents are committed atomically.
+            transaction.set(incomingRef, incomingData);
+            transaction.set(callerRef, callerData);
+
+            return null;
+
+        }).addOnSuccessListener(unused -> {
+
+            if (activity.isFinishing() || activity.isDestroyed()) {
+                incomingRef.delete();
+                callerRef.delete();
+                manager.setInCall(false);
+                manager.resumeListening();
+                return;
+            }
+
+            try {
+                Intent intent =
+                        new Intent(activity, OutgoingCallActivity.class);
+
+                intent.putExtra("channelName", channelName);
+                intent.putExtra("currentUid", currentUserId);
+                intent.putExtra("otherUserId", otherUserId);
+                intent.putExtra("remoteUserName", finalRemoteUserName);
+                intent.putExtra("serviceTitle", finalServiceTitle);
+
+                activity.startActivity(intent);
+
+            } catch (Exception e) {
+                incomingRef.delete();
+                callerRef.delete();
+
+                manager.setInCall(false);
+                manager.resumeListening();
+
+                showError(activity, "Failed to open call screen");
+            }
+
+        }).addOnFailureListener(error -> {
+
+            manager.setInCall(false);
+            manager.resumeListening();
+
+            showError(
+                    activity,
+                    "Failed to start call: " + error.getMessage()
+            );
+        });
+    }
+
+    private static void showError(Activity activity, String message) {
+        if (activity == null
+                || activity.isFinishing()
+                || activity.isDestroyed()) {
+            return;
+        }
+
+        Toast.makeText(
+                activity,
+                message,
+                Toast.LENGTH_SHORT
+        ).show();
     }
 }
